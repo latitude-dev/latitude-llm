@@ -106,14 +106,17 @@ describe("Bedrock and Vertex AI onboarding snippets", () => {
     }
   })
 
-  it("calls Haiku 5.5 on Bedrock", () => {
-    expect(getOnboardingSnippet("bedrock", "typescript", "my-project", "lat-key")).toContain("anthropic.claude-haiku-5-5")
-    expect(getOnboardingSnippet("bedrock", "python", "my-project", "lat-key")).toContain("anthropic.claude-haiku-5-5")
+  it.each(["typescript", "python"] as const)("uses the Haiku 5.5 EU profile in %s", (language) => {
+    const snippet = getOnboardingSnippet("bedrock", language, "my-project", "lat-key")
+    expect(snippet).toContain('"eu.anthropic.claude-haiku-5-5"')
+    expect(snippet).toContain('"eu-central-1"')
   })
 
-  it("calls Gemini 3.8 Flash on Vertex AI", () => {
-    expect(getOnboardingSnippet("vertexai", "typescript", "my-project", "lat-key")).toContain("gemini-3.8-flash")
-    expect(getOnboardingSnippet("vertexai", "python", "my-project", "lat-key")).toContain("gemini-3.8-flash")
+  it.each(["typescript", "python"] as const)("calls Gemini 3.8 Flash at the US endpoint in %s", (language) => {
+    const snippet = getOnboardingSnippet("vertexai", language, "my-project", "lat-key")
+    expect(snippet).toContain('"gemini-3.8-flash"')
+    expect(snippet).toContain('"us"')
+    expect(snippet).toContain('"aiplatform.us.rep.googleapis.com"')
   })
 })
 

@@ -71,6 +71,7 @@ This guide shows you how to integrate **Latitude Telemetry** into an application
   </Step>
 
   <Step title="Initialize and use">
+    The examples use the [US multi-region endpoint](https://docs.cloud.google.com/gemini-enterprise-agent-platform/resources/locations#multi-region-endpoints) for Gemini 3.8 Flash.
     <Tabs>
       <Tab title="TypeScript">
         ```ts
@@ -88,7 +89,8 @@ This guide shows you how to integrate **Latitude Telemetry** into an application
         await latitude.ready
         const vertexAI = new VertexAI({
           project: process.env.GCP_PROJECT_ID!,
-          location: "us-central1",
+          location: "us",
+          apiEndpoint: "aiplatform.us.rep.googleapis.com",
         })
         const model = vertexAI.getGenerativeModel({ model: "gemini-3.8-flash" })
 
@@ -113,7 +115,11 @@ This guide shows you how to integrate **Latitude Telemetry** into an application
             instrumentations={"vertexai": vertexai},
         )
 
-        vertexai.init(project="your-gcp-project", location="us-central1")
+        vertexai.init(
+            project="your-gcp-project",
+            location="us",
+            api_endpoint="aiplatform.us.rep.googleapis.com",
+        )
         model = GenerativeModel("gemini-3.8-flash")
 
         def generate_reply():

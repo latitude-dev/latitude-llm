@@ -475,7 +475,7 @@ const client = new BedrockRuntimeClient({ region: "eu-central-1" })
 
 await capture("generate-reply", async () => {
   const command = new InvokeModelCommand({
-    modelId: "anthropic.claude-haiku-5-5",
+    modelId: "eu.anthropic.claude-haiku-5-5",
     contentType: "application/json",
     body: JSON.stringify({
       anthropic_version: "bedrock-2023-05-31",
@@ -507,7 +507,7 @@ client = boto3.client("bedrock-runtime", region_name="eu-central-1")
 
 def generate_reply():
     response = client.invoke_model(
-        modelId="anthropic.claude-haiku-5-5",
+        modelId="eu.anthropic.claude-haiku-5-5",
         contentType="application/json",
         body=json.dumps({
             "anthropic_version": "bedrock-2023-05-31",
@@ -647,7 +647,8 @@ await latitude.ready
 
 const vertexAI = new VertexAI({
   project: process.env.GCP_PROJECT_ID!,
-  location: "us-central1",
+  location: "us",
+  apiEndpoint: "aiplatform.us.rep.googleapis.com",
 })
 const model = vertexAI.getGenerativeModel({ model: "gemini-3.8-flash" })
 
@@ -672,7 +673,11 @@ latitude = Latitude(
     instrumentations={"vertexai": vertexai},
 )
 
-vertexai.init(project=os.environ["GCP_PROJECT_ID"], location="us-central1")
+vertexai.init(
+    project=os.environ["GCP_PROJECT_ID"],
+    location="us",
+    api_endpoint="aiplatform.us.rep.googleapis.com",
+)
 model = GenerativeModel("gemini-3.8-flash")
 
 def generate_reply():
