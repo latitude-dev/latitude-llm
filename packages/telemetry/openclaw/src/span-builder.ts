@@ -313,6 +313,7 @@ export class SpanBuilder {
       this.finalize(run)
       return
     }
+    run.cancelGrace?.()
     run.cancelGrace = this.schedule(() => this.finalize(run), GRACE_MS)
   }
 
@@ -744,7 +745,8 @@ export class SpanBuilder {
     const pending = this.pendingSubagents.get(childRunId)
     if (!pending) return
     const span = pending.span
-    span.endMs = evt.endedAt ?? this.now()
+    const endedAt = evt.endedAt ?? this.now()
+    span.endMs = endedAt
     const isError = evt.outcome === "error" || evt.outcome === "timeout" || Boolean(evt.error)
     span.outcome = isError ? "error" : "ok"
     span.errorMessage = evt.error
@@ -760,6 +762,15 @@ export class SpanBuilder {
     })
     this.pendingSubagents.delete(childRunId)
     this.emitSubagentSpan(span, pending.parentRunId)
+
+    const child = this.runs.get(childRunId)
+    if (child && !child.endEvent && !child.cancelGrace && (evt.outcome === "ok" || isError)) {
+      child.cancelGrace = this.schedule(() => {
+        const durationMs = Math.max(0, endedAt - child.startedAt)
+        child.endEvent = { messages: [], success: !isError, durationMs, ...(evt.error ? { error: evt.error } : {}) }
+        this.finalize(child, child.startedAt + durationMs)
+      }, GRACE_MS)
+    }
   }
 
   // ─── Internals ────────────────────────────────────────────────────────────
@@ -978,7 +989,7 @@ export class SpanBuilder {
     if (run.openCompaction) run.openCompaction.traceId = link.traceId
   }
 
-  private finalize(run: RunState): void {
+  private finalize(run: RunState, endMs = this.now()): void {
     if (run.finalized) return
     run.finalized = true
     run.cancelGrace?.()
@@ -986,8 +997,6 @@ export class SpanBuilder {
     this.applyLink(run)
 
     const evt = run.endEvent
-    const now = this.now()
-    const endMs = now
     const startMs = evt?.durationMs !== undefined ? Math.min(run.startedAt, endMs - evt.durationMs) : run.startedAt
     run.root.startMs = startMs
     run.root.endMs = endMs
@@ -1023,9 +1032,9 @@ export class SpanBuilder {
       "openclaw.history.messages": run.inheritedHistory.length,
     })
 
-    for (const span of run.openModelCalls.values()) abandon(span, now)
-    for (const span of run.openToolCalls.values()) abandon(span, now)
-    if (run.openCompaction) abandon(run.openCompaction, now)
+    for (const span of run.openModelCalls.values()) abandon(span, endMs)
+    for (const span of run.openToolCalls.values()) abandon(span, endMs)
+    if (run.openCompaction) abandon(run.openCompaction, endMs)
     const spans = [
       run.root,
       ...run.llmCalls,
