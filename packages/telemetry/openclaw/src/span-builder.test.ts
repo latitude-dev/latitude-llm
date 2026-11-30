@@ -799,7 +799,7 @@ describe("subagents", () => {
     const endedAt = h.clock.now
     h.builder.onSubagentEnded({ runId: "child-1", outcome: "ok", endedAt }, { runId: "child-1" })
     h.clock.now += 100
-    h.builder.onBeforeToolCall({ toolName: "late-tool", runId: "child-1", toolCallId: "late" }, {})
+    h.builder.onBeforeToolCall({ toolName: "late-tool", params: {}, runId: "child-1", toolCallId: "late" }, {})
     h.clock.now += 1_400
     h.fireTimers()
 
