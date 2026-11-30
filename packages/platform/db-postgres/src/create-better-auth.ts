@@ -329,6 +329,8 @@ export const createBetterAuth = (config: BetterAuthConfig) => {
         },
         expiresIn: 3600,
         allowedAttempts: 5,
+        // Must differ from how OAuth state identifiers are stored, or a state value verifies as a magic link (GHSA-965c-763c-88jm).
+        storeToken: "hashed",
       }),
       /**
        * Backoffice impersonation.
