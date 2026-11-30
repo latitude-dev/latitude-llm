@@ -152,6 +152,7 @@ interface RunState {
       }
     | undefined
   endEvent: OpenClawAgentEndEvent | undefined
+  workshopEndedAt?: number
   outputSeen: boolean
   finalized: boolean
   cancelGrace: (() => void) | undefined
@@ -635,7 +636,10 @@ export class SpanBuilder {
   }): void {
     if (!evt.runId || !evt.stream) return
     if (evt.stream === "lifecycle") {
-      if (evt.data?.phase !== "start") return
+      if (evt.data?.phase !== "start") {
+        this.onWorkshopEnd(evt.runId, evt.data, evt.ts)
+        return
+      }
       const startedAt = typeof evt.data.startedAt === "number" ? evt.data.startedAt : evt.ts
       const run = this.ensureRun(evt.runId, {
         runId: evt.runId,
@@ -763,6 +767,25 @@ export class SpanBuilder {
   }
 
   // ─── Internals ────────────────────────────────────────────────────────────
+
+  private onWorkshopEnd(runId: string, data: Record<string, unknown> | undefined, ts: number | undefined): void {
+    // Detached skill workshop reviews bypass agent_end by design.
+    if (!runId.startsWith("skill-workshop-review:") || (data?.phase !== "end" && data?.phase !== "error")) return
+    const run = this.runs.get(runId)
+    if (!run || run.endEvent) return
+    const { phase, aborted, error, endedAt } = data
+    const terminalAt = typeof endedAt === "number" && Number.isFinite(endedAt) ? endedAt : (ts ?? this.now())
+    run.workshopEndedAt = Math.max(run.startedAt, terminalAt)
+    this.onAgentEnd(
+      {
+        messages: [],
+        success: phase === "end" && aborted !== true,
+        durationMs: run.workshopEndedAt - run.startedAt,
+        ...(typeof error === "string" ? { error } : {}),
+      },
+      { runId },
+    )
+  }
 
   private ensureRun(runId: string, ctx: OpenClawAgentContext): RunState | undefined {
     const existing = this.runs.get(runId)
@@ -987,7 +1010,7 @@ export class SpanBuilder {
 
     const evt = run.endEvent
     const now = this.now()
-    const endMs = now
+    const endMs = run.workshopEndedAt ?? now
     const startMs = evt?.durationMs !== undefined ? Math.min(run.startedAt, endMs - evt.durationMs) : run.startedAt
     run.root.startMs = startMs
     run.root.endMs = endMs

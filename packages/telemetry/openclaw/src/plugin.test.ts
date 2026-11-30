@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest"
 import type { Config } from "./config.ts"
-import registerLatitudePlugin, { type OpenClawPluginApiLike } from "./plugin.ts"
+import registerLatitudePlugin, { type AgentEventLike, type OpenClawPluginApiLike } from "./plugin.ts"
 import type { BuildResult } from "./span-builder.ts"
 import type { OtlpExportRequest } from "./types.ts"
 
@@ -214,6 +214,42 @@ describe("registerLatitudePlugin", () => {
     }
     const chat = spans.find((s) => s.name === "llm_request")
     expect(chat?.attributes.find((a) => a.key === "gen_ai.usage.input_tokens")?.value.intValue).toBe("1")
+  })
+
+  it("exports a completed workshop review without an agent_end hook", () => {
+    const { api, fire } = makeApi()
+    let lifecycleListener: ((event: AgentEventLike) => void) | undefined
+    api.runtime = { events: { onAgentEvent: (listener) => (lifecycleListener = listener) } }
+    const enqueue = vi.fn<(payload: OtlpExportRequest) => void>()
+    let now = 1000
+    registerLatitudePlugin(api, {
+      config: config({ memory: false }),
+      transport: { enqueue, flush: async () => {} },
+      now: () => now,
+    })
+    const runId = "skill-workshop-review:7ac445d9-288a-492c-bf44-5392bb232f07"
+    const sessionKey = "agent:main:internal-session-effects:skill-workshop-review_7ac445d9"
+    const review = { runId, sessionKey, sessionId: "internal-session-effects-skill-workshop-review_7ac445d9" }
+    const call = { runId, callId: "review", provider: "openai", model: "m" }
+    lifecycleListener?.({ runId, sessionKey, stream: "lifecycle", data: { phase: "start", startedAt: now } })
+    fire("model_call_started", call, review)
+    now += 5000
+    fire("model_call_ended", { ...call, outcome: "completed" }, review)
+    fire(
+      "llm_output",
+      { ...call, sessionId: review.sessionId, assistantTexts: [], usage: { input: 100, output: 10, total: 110 } },
+      review,
+    )
+    lifecycleListener?.({ runId, sessionKey, stream: "lifecycle", data: { phase: "end", endedAt: now } })
+
+    expect(enqueue).toHaveBeenCalledOnce()
+    const spans = enqueue.mock.calls[0]?.[0].resourceSpans[0]?.scopeSpans[0]?.spans
+    expect(spans?.find((span) => span.name === "interaction")).toMatchObject({
+      status: { code: 1 },
+      endTimeUnixNano: "6000000000",
+    })
+    const model = spans?.find((span) => span.name === "llm_request")
+    expect(model?.attributes).toContainEqual({ key: "gen_ai.usage.total_tokens", value: { intValue: "110" } })
   })
 
   it("flushes the transport on gateway_stop", async () => {
