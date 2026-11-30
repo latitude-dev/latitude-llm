@@ -1372,7 +1372,7 @@ function sessionAttrs(sessionId: string | undefined): AttrInput {
 }
 
 function abandon(span: SpanRecord, now: number): void {
-  span.endMs = now
+  span.endMs = Math.max(now, span.startMs)
   span.outcome = "error"
   span.attrs["openclaw.outcome"] = "abandoned"
   span.attrs["error.type"] = "abandoned"
