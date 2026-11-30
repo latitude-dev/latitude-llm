@@ -102,4 +102,35 @@ describe("FilterBuilder", () => {
     expect(screen.getByPlaceholderText<HTMLInputElement>("Key").value).toBe("team")
     expect(screen.getByPlaceholderText<HTMLInputElement>("Value").value).toBe("growth")
   })
+
+  it.each(["production", "staging"])("keeps one complete row when a duplicate saves %s", (value) => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const onChange = vi.fn()
+    const filters: FilterSet = { "metadata.environment": [{ op: "eq", value: "production" }] }
+    const builder = (filterValue: FilterSet) => (
+      <QueryClientProvider client={queryClient}>
+        <FilterBuilder mode="traces" projectId="project-id" value={filterValue} onChange={onChange} />
+      </QueryClientProvider>
+    )
+    const { rerender } = render(builder(filters))
+    fireEvent.click(screen.getByRole("button", { name: "Add condition" }))
+    const teamKey = screen.getAllByPlaceholderText<HTMLInputElement>("Key")[1]
+    if (!teamKey) throw new Error("Missing team key input")
+    fireEvent.change(teamKey, { target: { value: "team" } })
+    fireEvent.click(screen.getByRole("button", { name: "Add condition" }))
+    const duplicateValue = screen.getAllByPlaceholderText<HTMLInputElement>("Value")[2]
+    const duplicateKey = screen.getAllByPlaceholderText<HTMLInputElement>("Key")[2]
+    if (!duplicateValue || !duplicateKey) throw new Error("Missing duplicate metadata row")
+    fireEvent.change(duplicateValue, { target: { value } })
+    fireEvent.change(duplicateKey, { target: { value: "environment" } })
+
+    const committed: FilterSet = { "metadata.environment": [{ op: "eq", value }] }
+    expect(onChange).toHaveBeenLastCalledWith(committed)
+    rerender(builder(committed))
+    expect(screen.getAllByPlaceholderText<HTMLInputElement>("Key").map((input) => input.value)).toEqual([
+      "environment",
+      "team",
+    ])
+    expect(screen.getAllByPlaceholderText<HTMLInputElement>("Value").map((input) => input.value)).toEqual([value, ""])
+  })
 })

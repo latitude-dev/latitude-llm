@@ -14,6 +14,22 @@ function snapshotEntries(entries: readonly MetadataEntry[]) {
   return JSON.stringify(entries.map(({ key, value }) => [key, value]))
 }
 
+function isDraft(entry: MetadataEntry) {
+  return entry.key === "" || entry.value === ""
+}
+
+function canonicalizeRows(entries: MetadataEntry[]) {
+  const committedByKey = new Map(
+    metadataEntriesFromFilters(applyMetadataEntries({}, entries)).map((entry) => [entry.key, entry]),
+  )
+  return entries.flatMap((entry) => {
+    if (isDraft(entry)) return [entry]
+    const committed = committedByKey.get(entry.key)
+    committedByKey.delete(entry.key)
+    return committed ? [committed] : []
+  })
+}
+
 export function MetadataFilter({ entries: committedEntries, onChange, disabled }: MetadataFilterProps) {
   const [localEntries, setLocalEntries] = useState<MetadataEntry[]>(() => [...committedEntries])
   const persistedSnapshot = snapshotEntries(committedEntries)
@@ -21,7 +37,7 @@ export function MetadataFilter({ entries: committedEntries, onChange, disabled }
 
   if (previousSnapshot !== persistedSnapshot) {
     setPreviousSnapshot(persistedSnapshot)
-    const localCommittedEntries = metadataEntriesFromFilters(applyMetadataEntries({}, localEntries))
+    const localCommittedEntries = localEntries.filter((entry) => !isDraft(entry))
     if (persistedSnapshot !== snapshotEntries(localCommittedEntries)) {
       setLocalEntries([...committedEntries])
     }
@@ -29,8 +45,9 @@ export function MetadataFilter({ entries: committedEntries, onChange, disabled }
 
   const propagate = useCallback(
     (entries: MetadataEntry[]) => {
-      setLocalEntries(entries)
-      onChange(entries)
+      const visibleEntries = canonicalizeRows(entries)
+      setLocalEntries(visibleEntries)
+      onChange(visibleEntries)
     },
     [onChange],
   )
