@@ -1009,8 +1009,7 @@ export class SpanBuilder {
     this.applyLink(run)
 
     const evt = run.endEvent
-    const now = this.now()
-    const endMs = run.workshopEndedAt ?? now
+    const endMs = run.workshopEndedAt ?? this.now()
     const startMs = evt?.durationMs !== undefined ? Math.min(run.startedAt, endMs - evt.durationMs) : run.startedAt
     run.root.startMs = startMs
     run.root.endMs = endMs
@@ -1046,9 +1045,9 @@ export class SpanBuilder {
       "openclaw.history.messages": run.inheritedHistory.length,
     })
 
-    for (const span of run.openModelCalls.values()) abandon(span, now)
-    for (const span of run.openToolCalls.values()) abandon(span, now)
-    if (run.openCompaction) abandon(run.openCompaction, now)
+    for (const span of run.openModelCalls.values()) abandon(span, endMs)
+    for (const span of run.openToolCalls.values()) abandon(span, endMs)
+    if (run.openCompaction) abandon(run.openCompaction, endMs)
     const spans = [
       run.root,
       ...run.llmCalls,
@@ -1385,8 +1384,8 @@ function sessionAttrs(sessionId: string | undefined): AttrInput {
   return { "session.id": sessionId, "gen_ai.session.id": sessionId }
 }
 
-function abandon(span: SpanRecord, now: number): void {
-  span.endMs = now
+function abandon(span: SpanRecord, endMs: number): void {
+  span.endMs = Math.max(endMs, span.startMs)
   span.outcome = "error"
   span.attrs["openclaw.outcome"] = "abandoned"
   span.attrs["error.type"] = "abandoned"

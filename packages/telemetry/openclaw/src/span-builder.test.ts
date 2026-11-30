@@ -175,14 +175,23 @@ describe("run lifecycle", () => {
     const runId = "skill-workshop-review:7ac445d9-288a-492c-bf44-5392bb232f07"
     h.builder.onModelCallStarted(modelStart({ runId }), ctx({ runId }))
     h.clock.now += 100
-    h.builder.onAgentEvent({ runId, stream: "lifecycle", data: { ...terminal, endedAt: h.clock.now } })
+    const endedAt = h.clock.now
+    h.builder.onAgentEvent({ runId, stream: "lifecycle", data: { ...terminal, endedAt } })
+    h.clock.now += 50
+    const lateToolStartedAt = h.clock.now
+    h.builder.onBeforeToolCall({ runId, toolName: "skill_workshop", params: {} }, ctx({ runId }))
+    h.clock.now += 1_500
     h.fireTimers()
 
     expect(h.emitted).toHaveLength(1)
-    const interaction = root(h.emitted[0] as BuildResult)
+    const result = h.emitted[0] as BuildResult
+    const interaction = root(result)
     expect(interaction.outcome).toBe("error")
+    expect(interaction.endMs).toBe(endedAt)
     expect(interaction.attrs["error.type"]).toBe("run_error")
     expect(interaction.attrs["openclaw.run.success"]).toBe(false)
+    expect(byName(result, "llm_request")[0]?.endMs).toBe(endedAt)
+    expect(byName(result, "tool_call:skill_workshop")[0]?.endMs).toBe(lateToolStartedAt)
   })
 
   it("waits for agent_end on ordinary runs even after a lifecycle end", () => {
