@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## v0.3.128 - 2026-11-30
+
+The v0.3.127 production deploy failed its test gate, so this is the first production release to include the v0.3.127 changes below.
+
+### Authentication
+
+- Stored magic link tokens hashed so an OAuth sign-in state value can no longer be redeemed as a magic link token (GHSA-965c-763c-88jm). Magic links sent before this deploy stop working and must be requested again (ref: #4968).
+
 ## v0.3.127 - 2026-11-25
 
 ### Automatic analysis
