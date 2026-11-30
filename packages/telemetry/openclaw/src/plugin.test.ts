@@ -216,7 +216,9 @@ describe("registerLatitudePlugin", () => {
     expect(chat?.attributes.find((a) => a.key === "gen_ai.usage.input_tokens")?.value.intValue).toBe("1")
   })
 
-  it("exports a completed workshop review without an agent_end hook", () => {
+  it.each(["model hooks", "aggregate usage", "no usage"])("exports a workshop review with %s", (scenario) => {
+    const modelHooks = scenario === "model hooks"
+    const withUsage = scenario !== "no usage"
     const { api, fire } = makeApi()
     let lifecycleListener: ((event: AgentEventLike) => void) | undefined
     api.runtime = { events: { onAgentEvent: (listener) => (lifecycleListener = listener) } }
@@ -232,24 +234,49 @@ describe("registerLatitudePlugin", () => {
     const review = { runId, sessionKey, sessionId: "internal-session-effects-skill-workshop-review_7ac445d9" }
     const call = { runId, callId: "review", provider: "openai", model: "m" }
     lifecycleListener?.({ runId, sessionKey, stream: "lifecycle", data: { phase: "start", startedAt: now } })
-    fire("model_call_started", call, review)
+    if (modelHooks) fire("model_call_started", call, review)
     now += 5000
-    fire("model_call_ended", { ...call, outcome: "completed" }, review)
+    if (modelHooks) fire("model_call_ended", { ...call, outcome: "completed" }, review)
     fire(
       "llm_output",
-      { ...call, sessionId: review.sessionId, assistantTexts: [], usage: { input: 100, output: 10, total: 110 } },
+      {
+        ...call,
+        sessionId: review.sessionId,
+        assistantTexts: [],
+        ...(withUsage ? { usage: { input: 100, output: 10, total: 110 } } : {}),
+      },
       review,
     )
     lifecycleListener?.({ runId, sessionKey, stream: "lifecycle", data: { phase: "end", endedAt: now } })
 
     expect(enqueue).toHaveBeenCalledOnce()
     const spans = enqueue.mock.calls[0]?.[0].resourceSpans[0]?.scopeSpans[0]?.spans
-    expect(spans?.find((span) => span.name === "interaction")).toMatchObject({
+    const interaction = spans?.find((span) => span.name === "interaction")
+    expect(interaction).toMatchObject({
       status: { code: 1 },
       endTimeUnixNano: "6000000000",
     })
-    const model = spans?.find((span) => span.name === "llm_request")
-    expect(model?.attributes).toContainEqual({ key: "gen_ai.usage.total_tokens", value: { intValue: "110" } })
+    const calls = spans?.filter((span) => span.name === "llm_request")
+    expect(calls).toHaveLength(withUsage ? 1 : 0)
+    if (withUsage) {
+      const model = calls?.[0]
+      expect(model).toMatchObject({
+        parentSpanId: interaction?.spanId,
+        startTimeUnixNano: "1000000000",
+        endTimeUnixNano: "6000000000",
+      })
+      expect(model?.attributes).toEqual(
+        expect.arrayContaining([
+          { key: "gen_ai.provider.name", value: { stringValue: "openai" } },
+          { key: "gen_ai.request.model", value: { stringValue: "m" } },
+          { key: "gen_ai.usage.total_tokens", value: { intValue: "110" } },
+          { key: "openclaw.usage.scope", value: { stringValue: "attempt" } },
+        ]),
+      )
+      if (!modelHooks) {
+        expect(model?.attributes).toContainEqual({ key: "openclaw.call.source", value: { stringValue: "aggregate" } })
+      }
+    }
   })
 
   it("flushes the transport on gateway_stop", async () => {

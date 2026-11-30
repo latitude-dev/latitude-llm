@@ -145,6 +145,8 @@ interface RunState {
   aggregateUsage: AttrInput
   output:
     | {
+        provider: string
+        model: string
         resolvedRef?: string | undefined
         harnessId?: string | undefined
         reasoningEffort?: string | undefined
@@ -286,6 +288,8 @@ export class SpanBuilder {
     run.outputSeen = true
     run.aggregateUsage = usageAttrsFromAggregate(evt.usage)
     run.output = {
+      provider: evt.provider,
+      model: evt.model,
       resolvedRef: evt.resolvedRef,
       harnessId: evt.harnessId,
       reasoningEffort: evt.reasoningEffort,
@@ -1154,6 +1158,7 @@ export class SpanBuilder {
       for (const [i, entry] of assistants.entries()) {
         run.llmCalls.push(this.synthesizeCall(run, entry, i, transcript, runStartMs))
       }
+      this.synthesizeWorkshopUsageCall(run, runStartMs)
       this.applyAggregateIfUnreported(run)
       return assistants
     }
@@ -1179,6 +1184,35 @@ export class SpanBuilder {
     }
     this.applyAggregateIfUnreported(run)
     return assistants
+  }
+
+  private synthesizeWorkshopUsageCall(run: RunState, startMs: number): void {
+    const { workshopEndedAt: endMs, output } = run
+    if (endMs === undefined || !output || run.llmCalls.length > 0 || run.openModelCalls.size > 0) return
+    if (Number(run.aggregateUsage["gen_ai.usage.total_tokens"] ?? 0) <= 0) return
+
+    const message = normalizeMessage(output.lastAssistant)
+    run.llmCalls.push({
+      spanId: hashHex(`${run.runId}:llm_request:aggregate`, 16),
+      traceId: run.traceId,
+      parentSpanId: run.root.spanId,
+      name: "llm_request",
+      kind: KIND_INTERNAL,
+      startMs,
+      endMs,
+      outcome: run.endEvent?.success ? "ok" : "error",
+      attrs: {
+        "gen_ai.operation.name": "chat",
+        "gen_ai.provider.name": output.provider,
+        "gen_ai.system": output.provider,
+        "gen_ai.request.model": run.root.attrs["gen_ai.request.model"] ?? output.model,
+        "gen_ai.response.model": output.model,
+        "llm_request.call_index": 0,
+        "openclaw.call.source": "aggregate",
+        "gen_ai.input.messages:gated": run.inputMessages.length > 0 ? run.inputMessages : undefined,
+        "gen_ai.output.messages:gated": message ? [{ ...message, role: "assistant" }] : undefined,
+      },
+    })
   }
 
   /** Everything the model saw before a given transcript index, including history the harness withheld. */
