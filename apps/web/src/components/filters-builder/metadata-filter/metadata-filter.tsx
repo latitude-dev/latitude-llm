@@ -1,6 +1,7 @@
 import { Button, Icon, Input } from "@repo/ui"
 import { PlusIcon, Trash2Icon } from "lucide-react"
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useCallback, useState } from "react"
+import { applyMetadataEntries, metadataEntriesFromFilters } from "../utils.ts"
 import type { MetadataEntry } from "./use-metadata-filter.ts"
 
 interface MetadataFilterProps {
@@ -9,24 +10,44 @@ interface MetadataFilterProps {
   readonly disabled?: boolean
 }
 
+function snapshotEntries(entries: readonly MetadataEntry[]) {
+  return JSON.stringify(entries.map(({ key, value }) => [key, value]))
+}
+
+function isDraft(entry: MetadataEntry) {
+  return entry.key === "" || entry.value === ""
+}
+
+function canonicalizeRows(entries: MetadataEntry[]) {
+  const committedByKey = new Map(
+    metadataEntriesFromFilters(applyMetadataEntries({}, entries)).map((entry) => [entry.key, entry]),
+  )
+  return entries.flatMap((entry) => {
+    if (isDraft(entry)) return [entry]
+    const committed = committedByKey.get(entry.key)
+    committedByKey.delete(entry.key)
+    return committed ? [committed] : []
+  })
+}
+
 export function MetadataFilter({ entries: committedEntries, onChange, disabled }: MetadataFilterProps) {
   const [localEntries, setLocalEntries] = useState<MetadataEntry[]>(() => [...committedEntries])
+  const persistedSnapshot = snapshotEntries(committedEntries)
+  const [previousSnapshot, setPreviousSnapshot] = useState(persistedSnapshot)
 
-  const persistedSnapshot = useMemo(
-    () => JSON.stringify(committedEntries.map((e) => [e.key, e.value])),
-    [committedEntries],
-  )
-
-  // Sync from parent when persisted metadata rows change (e.g. preset load, remove filter). Partial rows with an
-  // empty key are not in committedEntries, so the snapshot stays stable while typing only value or key first.
-  useEffect(() => {
-    setLocalEntries([...committedEntries])
-  }, [persistedSnapshot, committedEntries])
+  if (previousSnapshot !== persistedSnapshot) {
+    setPreviousSnapshot(persistedSnapshot)
+    const localCommittedEntries = localEntries.filter((entry) => !isDraft(entry))
+    if (persistedSnapshot !== snapshotEntries(localCommittedEntries)) {
+      setLocalEntries([...committedEntries])
+    }
+  }
 
   const propagate = useCallback(
     (entries: MetadataEntry[]) => {
-      setLocalEntries(entries)
-      onChange(entries)
+      const visibleEntries = canonicalizeRows(entries)
+      setLocalEntries(visibleEntries)
+      onChange(visibleEntries)
     },
     [onChange],
   )
