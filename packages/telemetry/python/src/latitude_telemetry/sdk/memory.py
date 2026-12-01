@@ -112,7 +112,7 @@ class MemoryTelemetry:
         records: Sequence[MemoryRecord] | None = None,
         capture_content: bool | None = None,
         execute: Callable[[], Any] | None = None,
-        records_from_result: Callable[[Any], Sequence[MemoryRecord]] | None = None,
+        records_from_result: Callable[[Any], Sequence[MemoryRecord] | None] | None = None,
     ) -> Any:
         context = self._resolve_context()
         sid = store_id if store_id is not None else (self._default_store_id or "")
