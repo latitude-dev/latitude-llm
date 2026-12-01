@@ -208,6 +208,23 @@ class TestMemoryTelemetry:
 
         lat.shutdown()
 
+    def test_search_with_no_returned_records_sets_count_zero(self):
+        exporter, lat = _new_latitude()
+        memory = create_memory_telemetry(lat, store_id="prefs", capture_content=True)
+        hits: list[dict[str, Any]] = []
+
+        result = memory.search(query="preferences", execute=lambda: hits, records_from_result=lambda records: records)
+        assert result is hits
+        lat.flush()
+
+        span = _span(exporter, "search_memory")
+        assert span is not None
+        attrs = span.attributes or {}
+        assert attrs["gen_ai.memory.record.count"] == 0
+        assert "gen_ai.memory.records" not in attrs
+
+        lat.shutdown()
+
     def test_delete_without_record_id_is_a_whole_store_wipe(self):
         exporter, lat = _new_latitude()
         memory = create_memory_telemetry(lat)

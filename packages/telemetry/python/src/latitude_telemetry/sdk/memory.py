@@ -112,7 +112,7 @@ class MemoryTelemetry:
         records: Sequence[MemoryRecord] | None = None,
         capture_content: bool | None = None,
         execute: Callable[[], Any] | None = None,
-        records_from_result: Callable[[Any], Sequence[MemoryRecord]] | None = None,
+        records_from_result: Callable[[Any], Sequence[MemoryRecord] | None] | None = None,
     ) -> Any:
         context = self._resolve_context()
         sid = store_id if store_id is not None else (self._default_store_id or "")
@@ -124,7 +124,7 @@ class MemoryTelemetry:
             if records_from_result is None:
                 return
             derived = records_from_result(result)
-            if derived:
+            if derived is not None and (derived or records is None):
                 span.set_attributes(
                     self._build_attributes(
                         operation, sid, None, count if count is not None else len(derived), query, derived, cc, context
