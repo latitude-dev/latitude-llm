@@ -2,6 +2,9 @@
 
 import json
 import logging
+import subprocess
+import sys
+import textwrap
 from unittest.mock import patch
 
 import pytest
@@ -129,6 +132,59 @@ class TestTracerAccess:
             assert lat["provider"] is not None
             lat["flush"]()
             lat["shutdown"]()
+
+
+def test_initialize_first_latitude_in_worker_thread():
+    script = textwrap.dedent("""
+        import signal
+        from concurrent.futures import ThreadPoolExecutor
+
+        from opentelemetry.sdk.trace import TracerProvider
+        from opentelemetry.sdk.trace.export import SpanExportResult
+        from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+        from opentelemetry.sdk.trace.sampling import ALWAYS_ON
+
+        from latitude_telemetry import Latitude
+
+
+        def initialize():
+            exporter = InMemorySpanExporter()
+            latitude = Latitude(
+                api_key="test-key",
+                tracer_provider=TracerProvider(shutdown_on_exit=False, sampler=ALWAYS_ON),
+                exporter=exporter,
+                disable_batch=True,
+            )
+            return latitude, exporter
+
+
+        interrupts = (signal.SIGINT, signal.SIGTERM)
+        original_handlers = [signal.getsignal(signum) for signum in interrupts]
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            latitude, exporter = executor.submit(initialize).result(timeout=3)
+
+        assert [signal.getsignal(signum) for signum in interrupts] == original_handlers
+        with latitude.get_tracer("worker-thread").start_as_current_span("work"):
+            pass
+        latitude.flush()
+        assert [span.name for span in exporter.get_finished_spans()] == ["work"]
+
+        main_latitude, main_exporter = initialize()
+        shutdown = signal.getsignal(signal.SIGTERM)
+        assert callable(shutdown) and shutdown is signal.getsignal(signal.SIGINT)
+        try:
+            shutdown(signal.SIGTERM, None)
+        except SystemExit as error:
+            assert error.code == 0
+            assert exporter.export(()) is SpanExportResult.FAILURE
+            assert main_exporter.export(()) is SpanExportResult.SUCCESS
+        else:
+            raise AssertionError("The main-thread signal handler did not exit")
+        finally:
+            main_latitude.shutdown()
+    """)
+    result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=10, check=False)
+    assert result.returncode == 0, result.stderr
 
 
 class TestServiceNameOverride:
