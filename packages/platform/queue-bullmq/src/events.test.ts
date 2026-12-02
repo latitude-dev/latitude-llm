@@ -1,6 +1,8 @@
 import type { EventEnvelope } from "@domain/events"
+import type { PublishOptions, QueuePublisherShape } from "@domain/queue"
+import { Effect } from "effect"
 import { describe, expect, it } from "vitest"
-import { EventEnvelopeSchema, mapEnvelopeToDispatchPayload } from "./events.ts"
+import { createEventsPublisher, EventEnvelopeSchema, mapEnvelopeToDispatchPayload } from "./events.ts"
 
 const validWireMessage = {
   id: "evt-123",
@@ -93,5 +95,33 @@ describe("mapEnvelopeToDispatchPayload", () => {
     expect(parsed.event.name).toBe(envelope.event.name)
     expect(parsed.occurredAt).toBeInstanceOf(Date)
     expect(parsed.occurredAt.toISOString()).toBe(envelope.occurredAt.toISOString())
+  })
+})
+
+describe("createEventsPublisher", () => {
+  it("publishes the dispatch job with retries and backoff", async () => {
+    const calls: { queue: string; task: string; options: PublishOptions | undefined }[] = []
+    const queuePublisher: QueuePublisherShape = {
+      publish: (queue, task, _payload, options) =>
+        Effect.sync(() => {
+          calls.push({ queue, task, options })
+        }),
+      scheduleRepeatable: () => Effect.void,
+      close: () => Effect.void,
+    }
+
+    await Effect.runPromise(
+      createEventsPublisher(queuePublisher).publish({
+        name: "user.created",
+        organizationId: "org-456",
+        payload: { userId: "u-789" },
+      } as never),
+    )
+
+    expect(calls).toHaveLength(1)
+    expect(calls[0]?.queue).toBe("domain-events")
+    expect(calls[0]?.task).toBe("dispatch")
+    expect(calls[0]?.options?.attempts).toBeGreaterThan(1)
+    expect(calls[0]?.options?.backoff).toEqual({ type: "exponential", delayMs: 1_000 })
   })
 })
