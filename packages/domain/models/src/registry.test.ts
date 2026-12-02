@@ -147,7 +147,6 @@ describe("getModelsForProvider", () => {
   })
 })
 
-/** The vendor must price the bare model too, or the precedence assertions have no alternative to rule out. */
 const BEDROCK_REGION_PREFIXES = ["eu", "us", "apac"] as const
 
 /** A priced Bedrock id the catalog lists only unprefixed, so regional ids must resolve through the stripping fallback. */
@@ -172,6 +171,7 @@ function findPricedFireworksModelId(): string {
   return modelId
 }
 
+/** The vendor must price the bare model too, or the precedence assertions have no alternative to rule out. */
 function findGatewaySlugAlsoSoldByItsVendor(): { slug: string; vendor: string; bareId: string } {
   for (const slug of getModelsForProvider("gateway")
     .map((m) => m.id)
