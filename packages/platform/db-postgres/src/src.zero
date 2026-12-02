@@ -1,0 +1,12 @@
+packages/platform/db-postgres/src in latitude-dev/latitude-llm
+
+What must hold:
+
+1. Stopping the poller in the middle of a batch rolls back its transaction before the connection is reused,
+   and once stopped the poller opens no new connections.
+
+What we assume:
+
+2. A row locked with FOR UPDATE SKIP LOCKED is hidden from other pollers only while the locking transaction is
+   open; after commit, rollback or connection loss any poller can fetch it again.
+3. Several worker processes may run the outbox poller at the same time against the same table.

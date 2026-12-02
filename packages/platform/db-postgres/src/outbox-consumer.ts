@@ -1,5 +1,5 @@
 import type { DomainEvent, EventsPublisher } from "@domain/events"
-import { Data, Effect, Fiber, Result, Schedule } from "effect"
+import { Data, Effect, Exit, Fiber, Result, Schedule } from "effect"
 import type { Pool, PoolClient } from "pg"
 
 export interface OutboxEventRow {
@@ -94,28 +94,30 @@ const pollEffect = <TPublishError>(
   config: PollingOutboxConsumerConfig,
   publisher: EventsPublisher<TPublishError>,
 ): Effect.Effect<number, unknown, never> =>
-  Effect.gen(function* () {
-    const client = yield* Effect.tryPromise(() => config.pool.connect())
+  // acquire is uninterruptible so a connect still pending at stop() is released; ROLLBACK runs on any
+  // non-success exit, including interruption, before the client goes back to the pool.
+  Effect.acquireUseRelease(
+    Effect.tryPromise(() => config.pool.connect()),
+    (client) =>
+      Effect.gen(function* () {
+        yield* Effect.tryPromise(() => client.query("BEGIN"))
 
-    const result = yield* Effect.gen(function* () {
-      yield* Effect.tryPromise(() => client.query("BEGIN"))
+        const processedCount = yield* processBatchEffect(client, publisher, config.batchSize)
 
-      const processedCount = yield* processBatchEffect(client, publisher, config.batchSize)
+        yield* Effect.tryPromise(() => client.query("COMMIT"))
 
-      yield* Effect.tryPromise(() => client.query("COMMIT"))
+        if (processedCount > 0) {
+          yield* Effect.logInfo(`Processed ${processedCount} events`)
+        }
 
-      if (processedCount > 0) {
-        yield* Effect.logInfo(`Processed ${processedCount} events`)
-      }
-
-      return processedCount
-    }).pipe(
-      Effect.tapError(() => Effect.tryPromise(() => client.query("ROLLBACK")).pipe(Effect.ignore)),
-      Effect.ensuring(Effect.sync(() => client.release())),
-    )
-
-    return result
-  })
+        return processedCount
+      }).pipe(
+        Effect.onExit((exit) =>
+          Exit.isSuccess(exit) ? Effect.void : Effect.tryPromise(() => client.query("ROLLBACK")).pipe(Effect.ignore),
+        ),
+      ),
+    (client) => Effect.sync(() => client.release()),
+  )
 
 export const createPollingOutboxConsumer = <TPublishError>(
   config: PollingOutboxConsumerConfig,
