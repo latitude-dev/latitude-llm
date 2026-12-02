@@ -74,7 +74,7 @@ const processBatchEffect = <TPublishError>(
         payload: row.payload,
       } as DomainEvent
 
-      const publishResult = yield* Effect.result(publisher.publish(event))
+      const publishResult = yield* Effect.result(publisher.publish(event, { id: row.id, occurredAt: row.occurred_at }))
 
       if (Result.isSuccess(publishResult)) {
         processedIds.push(row.id)

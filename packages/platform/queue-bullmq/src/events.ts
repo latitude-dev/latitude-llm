@@ -26,14 +26,14 @@ export const mapEnvelopeToDispatchPayload = (envelope: EventEnvelope) => ({
 })
 
 export const createEventsPublisher = (queuePublisher: QueuePublisherShape): EventsPublisher<QueuePublishError> => ({
-  publish: (event: DomainEvent) =>
+  publish: (event: DomainEvent, meta?: { readonly id?: string; readonly occurredAt?: Date }) =>
     queuePublisher.publish(
       "domain-events",
       "dispatch",
       {
-        id: generateId(),
+        id: meta?.id ?? generateId(),
         event,
-        occurredAt: new Date().toISOString(),
+        occurredAt: (meta?.occurredAt ?? new Date()).toISOString(),
       },
       // The outbox row is marked published once this job is queued, so a transient
       // follow-up publish failure must be retried here or the event is lost.

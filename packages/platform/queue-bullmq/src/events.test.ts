@@ -124,4 +124,30 @@ describe("createEventsPublisher", () => {
     expect(calls[0]?.options?.attempts).toBeGreaterThan(1)
     expect(calls[0]?.options?.backoff).toEqual({ type: "exponential", delayMs: 1_000 })
   })
+
+  it("uses the given id and occurredAt instead of the publish time", async () => {
+    const payloads: unknown[] = []
+    const queuePublisher: QueuePublisherShape = {
+      publish: (_queue, _task, payload) =>
+        Effect.sync(() => {
+          payloads.push(payload)
+        }),
+      scheduleRepeatable: () => Effect.void,
+      close: () => Effect.void,
+    }
+
+    await Effect.runPromise(
+      createEventsPublisher(queuePublisher).publish(
+        {
+          name: "user.created",
+          organizationId: "org-456",
+          payload: { userId: "u-789" },
+        } as never,
+        { id: "outbox-row-1", occurredAt: new Date("2024-01-01T00:00:00.000Z") },
+      ),
+    )
+
+    expect(payloads).toHaveLength(1)
+    expect(payloads[0]).toMatchObject({ id: "outbox-row-1", occurredAt: "2024-01-01T00:00:00.000Z" })
+  })
 })
