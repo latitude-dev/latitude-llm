@@ -148,6 +148,30 @@ describe("getModelsForProvider", () => {
 })
 
 /** The vendor must price the bare model too, or the precedence assertions have no alternative to rule out. */
+const BEDROCK_REGION_PREFIXES = ["eu", "us", "apac"] as const
+
+/** A priced Bedrock id the catalog lists only unprefixed, so regional ids must resolve through the stripping fallback. */
+function findBedrockModelWithoutRegionalEntries(): string {
+  const ids = getModelsForProvider("amazon_bedrock").map((m) => m.id)
+  const listed = new Set(ids)
+  const baseId = ids
+    .filter((id) => /^[a-z]+\.[a-z]/.test(id) && !id.startsWith("us-gov."))
+    .filter((id) => !BEDROCK_REGION_PREFIXES.some((region) => id.startsWith(`${region}.`)))
+    .sort()
+    .find((id) => !BEDROCK_REGION_PREFIXES.some((region) => listed.has(`${region}.${id}`)))
+  if (!baseId) throw new Error("bundled catalog lists no Bedrock model without regional entries")
+  return baseId
+}
+
+function findPricedFireworksModelId(): string {
+  const modelId = getModelsForProvider("fireworks-ai")
+    .map((m) => m.id)
+    .sort()
+    .find((id) => getCostSpec("fireworks-ai", id).costImplemented)
+  if (!modelId) throw new Error("bundled catalog lists no priced fireworks-ai model")
+  return modelId
+}
+
 function findGatewaySlugAlsoSoldByItsVendor(): { slug: string; vendor: string; bareId: string } {
   for (const slug of getModelsForProvider("gateway")
     .map((m) => m.id)
@@ -225,17 +249,13 @@ describe("getModelForProvider", () => {
   })
 
   it("finds Bedrock model with regional prefix by falling back to stripped ID", () => {
-    const base = getModelForProvider("amazon_bedrock", "amazon.nova-micro-v1:0")
+    const baseId = findBedrockModelWithoutRegionalEntries()
+    const base = getModelForProvider("amazon_bedrock", baseId)
     expect(base).toBeDefined()
 
-    // Regional prefixed IDs should resolve to the same base model
-    const eu = getModelForProvider("amazon_bedrock", "eu.amazon.nova-micro-v1:0")
-    const us = getModelForProvider("amazon_bedrock", "us.amazon.nova-micro-v1:0")
-    const apac = getModelForProvider("amazon_bedrock", "apac.amazon.nova-micro-v1:0")
-
-    expect(eu?.id).toBe(base?.id)
-    expect(us?.id).toBe(base?.id)
-    expect(apac?.id).toBe(base?.id)
+    for (const region of BEDROCK_REGION_PREFIXES) {
+      expect(getModelForProvider("amazon_bedrock", `${region}.${baseId}`)?.id).toBe(base?.id)
+    }
   })
 
   it("resolves a bare Bedrock model id missing the vendor prefix to the base entry", () => {
@@ -656,13 +676,13 @@ describe("getCostSpec bare model ids on namespaced providers", () => {
 
 describe("getCostSpec fireworks provider alias", () => {
   it("resolves the bare `fireworks` provider id to models.dev's `fireworks-ai`", () => {
-    const result = getCostSpec("fireworks", "accounts/fireworks/models/qwen3p7-plus")
+    const result = getCostSpec("fireworks", findPricedFireworksModelId())
 
     expect(result.costImplemented).toBe(true)
     expect(result.pricedProvider).toBe("fireworks-ai")
   })
 
   it("resolves the Vercel-suffixed `fireworks.chat` too", () => {
-    expect(getCostSpec("fireworks.chat", "accounts/fireworks/models/qwen3p7-plus").costImplemented).toBe(true)
+    expect(getCostSpec("fireworks.chat", findPricedFireworksModelId()).costImplemented).toBe(true)
   })
 })
