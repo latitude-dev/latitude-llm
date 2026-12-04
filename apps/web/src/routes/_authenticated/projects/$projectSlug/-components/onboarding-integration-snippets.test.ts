@@ -92,3 +92,44 @@ describe("Cloudflare AI Gateway onboarding integration", () => {
     })
   })
 })
+
+describe("Bedrock and Vertex AI onboarding snippets", () => {
+  const retiredModels = ["anthropic.claude-3-haiku-20240307-v1:0", "gemini-1.5-flash"]
+
+  it.each(["bedrock", "vertexai"] as const)("%s snippets do not use retired model ids", (provider) => {
+    for (const language of ["typescript", "python"] as const) {
+      const snippet = getOnboardingSnippet(provider, language, "my-project", "lat-key")
+      expect(snippet).not.toBeNull()
+      for (const model of retiredModels) {
+        expect(snippet).not.toContain(model)
+      }
+    }
+  })
+
+  it.each(["typescript", "python"] as const)("uses the Haiku 5.5 EU profile in %s", (language) => {
+    const snippet = getOnboardingSnippet("bedrock", language, "my-project", "lat-key")
+    expect(snippet).toContain('"eu.anthropic.claude-haiku-5-5"')
+    expect(snippet).toContain('"eu-central-1"')
+  })
+
+  it.each(["typescript", "python"] as const)("calls Gemini 3.8 Flash at the US endpoint in %s", (language) => {
+    const snippet = getOnboardingSnippet("vertexai", language, "my-project", "lat-key")
+    expect(snippet).toContain('"gemini-3.8-flash"')
+    expect(snippet).toContain('"us"')
+    expect(snippet).toContain('"aiplatform.us.rep.googleapis.com"')
+  })
+})
+
+describe("Anthropic and Google GenAI onboarding snippets", () => {
+  it.each([
+    ["anthropic", "claude-haiku-5-5", "claude-sonnet-4-20250514"],
+    ["gemini", "gemini-3.8-flash", "gemini-2.0-flash"],
+  ] as const)("%s snippets use a current model id", (provider, current, retired) => {
+    for (const language of ["typescript", "python"] as const) {
+      const snippet = getOnboardingSnippet(provider, language, "my-project", "lat-key")
+      if (snippet === null) continue
+      expect(snippet).not.toContain(retired)
+      expect(snippet).toContain(current)
+    }
+  })
+})

@@ -71,6 +71,7 @@ This guide shows you how to integrate **Latitude Telemetry** into an application
   </Step>
 
   <Step title="Initialize and use">
+    The examples use the [EU inference profile](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-haiku-5-5.html) from Frankfurt. Amazon Bedrock can route requests to other EU regions in the profile.
     <Tabs>
       <Tab title="TypeScript">
         ```ts
@@ -89,11 +90,11 @@ This guide shows you how to integrate **Latitude Telemetry** into an application
         })
 
         await latitude.ready
-        const client = new BedrockRuntimeClient({ region: "us-east-1" })
+        const client = new BedrockRuntimeClient({ region: "eu-central-1" })
 
         await capture("generate-reply", async () => {
           const command = new InvokeModelCommand({
-            modelId: "anthropic.claude-3-haiku-20240307-v1:0",
+            modelId: "eu.anthropic.claude-haiku-5-5",
             contentType: "application/json",
             body: JSON.stringify({
               anthropic_version: "bedrock-2023-05-31",
@@ -122,11 +123,11 @@ This guide shows you how to integrate **Latitude Telemetry** into an application
             instrumentations={"bedrock": boto3},
         )
 
-        client = boto3.client("bedrock-runtime", region_name="us-east-1")
+        client = boto3.client("bedrock-runtime", region_name="eu-central-1")
 
         def generate_reply():
             response = client.invoke_model(
-                modelId="anthropic.claude-3-haiku-20240307-v1:0",
+                modelId="eu.anthropic.claude-haiku-5-5",
                 contentType="application/json",
                 body=json.dumps({
                     "anthropic_version": "bedrock-2023-05-31",
@@ -159,7 +160,7 @@ When streaming, consume the stream inside `capture()` so the span covers the ful
 
     await capture("stream-reply", async () => {
       const command = new InvokeModelWithResponseStreamCommand({
-        modelId: "anthropic.claude-3-haiku-20240307-v1:0",
+        modelId: "eu.anthropic.claude-haiku-5-5",
         contentType: "application/json",
         body: JSON.stringify({
           anthropic_version: "bedrock-2023-05-31",
@@ -185,7 +186,7 @@ When streaming, consume the stream inside `capture()` so the span covers the ful
     ```python
     def stream_reply():
         response = client.invoke_model_with_response_stream(
-            modelId="anthropic.claude-3-haiku-20240307-v1:0",
+            modelId="eu.anthropic.claude-haiku-5-5",
             contentType="application/json",
             body=json.dumps({
                 "anthropic_version": "bedrock-2023-05-31",
