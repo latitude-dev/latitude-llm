@@ -77,6 +77,7 @@ export {
   NoCreditsRemainingError,
   NoSubscriptionFoundError,
   OverageReportFailedError,
+  OverageReportingDisabledError,
   UnknownStripePlanError,
   UsageEventAlreadyRecordedError,
 } from "./errors.ts"
@@ -95,7 +96,11 @@ export {
   BillingUsageEventRepository,
   type SummarizeBillingUsageEventsInput,
 } from "./ports/billing-usage-event-repository.ts"
-export { BillingUsagePeriodRepository } from "./ports/billing-usage-period-repository.ts"
+export {
+  type BillingPeriodKey,
+  BillingUsagePeriodRepository,
+  type PendingOverageReport,
+} from "./ports/billing-usage-period-repository.ts"
 export {
   type CheckOverageItemInput,
   type RecordOverageMeterEventInput,

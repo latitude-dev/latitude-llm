@@ -1,8 +1,10 @@
 import {
+  type BillingPeriodKey,
   type BillingUsagePeriod,
   BillingUsagePeriodRepository,
   CENT_TO_MILLS,
   calculateOverageAmountMills,
+  type PendingOverageReport,
   PRO_PLAN_CONFIG,
 } from "@domain/billing"
 import {
@@ -13,7 +15,7 @@ import {
   SqlClient,
   type SqlClientShape,
 } from "@domain/shared"
-import { and, eq, gt, lt, lte, sql } from "drizzle-orm"
+import { and, eq, gt, isNull, lte, sql } from "drizzle-orm"
 import { Effect, Layer } from "effect"
 import type { Operator } from "../client.ts"
 import { billingUsagePeriods } from "../schema/billing.ts"
@@ -31,6 +33,40 @@ const toDomain = (row: typeof billingUsagePeriods.$inferSelect): BillingUsagePer
   updatedAt: row.updatedAt,
 })
 
+const toPendingReport = (row: typeof billingUsagePeriods.$inferSelect): PendingOverageReport | null => {
+  const {
+    overageReportFromCredits: fromCredits,
+    overageReportToCredits: toCredits,
+    overageReportStripeCustomerId: stripeCustomerId,
+    overageReportFirstSentAt: firstSentAt,
+  } = row
+  if (fromCredits === null || toCredits === null || stripeCustomerId === null) return null
+
+  return { fromCredits, toCredits, stripeCustomerId, firstSentAt }
+}
+
+const wherePeriod = ({ organizationId, periodStart, periodEnd }: BillingPeriodKey) =>
+  and(
+    eq(billingUsagePeriods.organizationId, organizationId),
+    eq(billingUsagePeriods.periodStart, periodStart),
+    eq(billingUsagePeriods.periodEnd, periodEnd),
+  )
+
+const wherePendingReport = (key: BillingPeriodKey, report: PendingOverageReport) =>
+  and(
+    wherePeriod(key),
+    eq(billingUsagePeriods.overageReportFromCredits, report.fromCredits),
+    eq(billingUsagePeriods.overageReportToCredits, report.toCredits),
+    eq(billingUsagePeriods.overageReportStripeCustomerId, report.stripeCustomerId),
+  )
+
+const noPendingReport = {
+  overageReportFromCredits: null,
+  overageReportToCredits: null,
+  overageReportStripeCustomerId: null,
+  overageReportFirstSentAt: null,
+}
+
 const excludedPlanSlug = sql.raw("excluded.plan_slug")
 const excludedConsumedCredits = sql.raw("excluded.consumed_credits")
 const excludedIncludedCredits = sql.raw("excluded.included_credits")
@@ -42,9 +78,14 @@ type AppendCreditsInput = Parameters<
   (typeof BillingUsagePeriodRepository)["Service"]["appendCreditsForBillingPeriod"]
 >[0]
 type FindPeriodInput = Parameters<(typeof BillingUsagePeriodRepository)["Service"]["findOptionalByPeriod"]>[0]
-type AdvanceReportedOverageInput = Parameters<
-  (typeof BillingUsagePeriodRepository)["Service"]["advanceReportedOverageCredits"]
+type ReserveOverageReportInput = Parameters<(typeof BillingUsagePeriodRepository)["Service"]["reserveOverageReport"]>[0]
+type MarkOverageReportSendingInput = Parameters<
+  (typeof BillingUsagePeriodRepository)["Service"]["markOverageReportSending"]
 >[0]
+type DiscardUnsentOverageReportInput = Parameters<
+  (typeof BillingUsagePeriodRepository)["Service"]["discardUnsentOverageReport"]
+>[0]
+type AcceptOverageReportInput = Parameters<(typeof BillingUsagePeriodRepository)["Service"]["acceptOverageReport"]>[0]
 
 export const BillingUsagePeriodRepositoryLive = Layer.succeed(BillingUsagePeriodRepository, {
   upsert: Effect.fn("dbPostgres.billingUsagePeriod.upsert")(function* (period: BillingUsagePeriod) {
@@ -161,36 +202,86 @@ END`,
 
     return result ? toDomain(result) : null
   }),
-  advanceReportedOverageCredits: Effect.fn("dbPostgres.billingUsagePeriod.advanceReportedOverageCredits")(function* (
-    input: AdvanceReportedOverageInput,
+  findOptionalOverageReportState: Effect.fn("dbPostgres.billingUsagePeriod.findOptionalOverageReportState")(function* (
+    input: BillingPeriodKey,
   ) {
-    const { organizationId, periodStart, periodEnd, reportedOverageCredits } = input
     const sqlClient = (yield* SqlClient) as SqlClientShape<Operator>
-    // Forward-only CAS: only advance when the new value is strictly greater
-    // than the current `reportedOverageCredits`. Two concurrent overage
-    // workers (or an out-of-order retry) could otherwise call advance with
-    // different snapshot values and the loser would silently roll the
-    // counter backwards, causing already-reported credits to be reported
-    // again to Stripe on the next cycle.
     const [result] = yield* sqlClient.query((db) =>
+      db.select().from(billingUsagePeriods).where(wherePeriod(input)).limit(1),
+    )
+
+    return result ? { period: toDomain(result), pendingReport: toPendingReport(result) } : null
+  }),
+  reserveOverageReport: Effect.fn("dbPostgres.billingUsagePeriod.reserveOverageReport")(function* (
+    input: ReserveOverageReportInput,
+  ) {
+    const sqlClient = (yield* SqlClient) as SqlClientShape<Operator>
+    yield* sqlClient.query((db) =>
       db
         .update(billingUsagePeriods)
         .set({
-          reportedOverageCredits,
+          overageReportFromCredits: input.report.fromCredits,
+          overageReportToCredits: input.report.toCredits,
+          overageReportStripeCustomerId: input.report.stripeCustomerId,
+          overageReportFirstSentAt: input.report.firstSentAt,
           updatedAt: new Date(),
         })
         .where(
           and(
-            eq(billingUsagePeriods.organizationId, organizationId),
-            eq(billingUsagePeriods.periodStart, periodStart),
-            eq(billingUsagePeriods.periodEnd, periodEnd),
-            lt(billingUsagePeriods.reportedOverageCredits, reportedOverageCredits),
+            wherePeriod(input),
+            isNull(billingUsagePeriods.overageReportToCredits),
+            eq(billingUsagePeriods.reportedOverageCredits, input.report.fromCredits),
+          ),
+        ),
+    )
+  }),
+  markOverageReportSending: Effect.fn("dbPostgres.billingUsagePeriod.markOverageReportSending")(function* (
+    input: MarkOverageReportSendingInput,
+  ) {
+    const sqlClient = (yield* SqlClient) as SqlClientShape<Operator>
+    const claimed = yield* sqlClient.query((db) =>
+      db
+        .update(billingUsagePeriods)
+        .set({
+          overageReportFirstSentAt: sql`COALESCE(${billingUsagePeriods.overageReportFirstSentAt}, ${input.sentAt.toISOString()}::timestamptz)`,
+          updatedAt: new Date(),
+        })
+        .where(
+          and(
+            wherePendingReport(input, input.report),
+            eq(billingUsagePeriods.reportedOverageCredits, input.report.fromCredits),
           ),
         )
-        .returning(),
+        .returning({ id: billingUsagePeriods.id }),
     )
 
-    return result ? toDomain(result) : null
+    return claimed.length > 0
+  }),
+  discardUnsentOverageReport: Effect.fn("dbPostgres.billingUsagePeriod.discardUnsentOverageReport")(function* (
+    input: DiscardUnsentOverageReportInput,
+  ) {
+    const sqlClient = (yield* SqlClient) as SqlClientShape<Operator>
+    yield* sqlClient.query((db) =>
+      db
+        .update(billingUsagePeriods)
+        .set({ ...noPendingReport, updatedAt: new Date() })
+        .where(and(wherePendingReport(input, input.report), isNull(billingUsagePeriods.overageReportFirstSentAt))),
+    )
+  }),
+  acceptOverageReport: Effect.fn("dbPostgres.billingUsagePeriod.acceptOverageReport")(function* (
+    input: AcceptOverageReportInput,
+  ) {
+    const sqlClient = (yield* SqlClient) as SqlClientShape<Operator>
+    yield* sqlClient.query((db) =>
+      db
+        .update(billingUsagePeriods)
+        .set({
+          reportedOverageCredits: sql`GREATEST(${billingUsagePeriods.reportedOverageCredits}, ${input.report.toCredits}::integer)`,
+          ...noPendingReport,
+          updatedAt: new Date(),
+        })
+        .where(wherePendingReport(input, input.report)),
+    )
   }),
   findOptionalCurrent: Effect.fn("dbPostgres.billingUsagePeriod.findOptionalCurrent")(function* (
     organizationId: OrganizationIdType,

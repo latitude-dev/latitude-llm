@@ -1,0 +1,5 @@
+ALTER TABLE "latitude"."billing_usage_periods" ADD COLUMN "overage_report_from_credits" integer;--> statement-breakpoint
+ALTER TABLE "latitude"."billing_usage_periods" ADD COLUMN "overage_report_to_credits" integer;--> statement-breakpoint
+ALTER TABLE "latitude"."billing_usage_periods" ADD COLUMN "overage_report_stripe_customer_id" text;--> statement-breakpoint
+ALTER TABLE "latitude"."billing_usage_periods" ADD COLUMN "overage_report_first_sent_at" timestamp with time zone;--> statement-breakpoint
+ALTER TABLE "latitude"."billing_usage_periods" ADD CONSTRAINT "billing_usage_periods_overage_report_check" CHECK (num_nonnulls("overage_report_from_credits", "overage_report_to_credits", "overage_report_stripe_customer_id") IN (0, 3) AND ("overage_report_first_sent_at" IS NULL OR "overage_report_to_credits" IS NOT NULL));

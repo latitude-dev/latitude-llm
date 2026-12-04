@@ -13,6 +13,9 @@ export const CENT_TO_MILLS = 10
 
 export const BILLING_OVERAGE_SYNC_THROTTLE_MS = 5 * 60_000 // 5 minutes
 
+// Stripe only guarantees meter event identifier uniqueness for 24 hours; the margin covers clock skew and transit.
+export const BILLING_OVERAGE_RESEND_WINDOW_MS = 23 * 60 * 60_000
+
 export const SELF_SERVE_PLAN_SLUGS: readonly PlanSlug[] = ["pro"] as const
 
 export const CHARGEABLE_ACTIONS = ["trace", "eval-scan", "semantic-query", "llm-call"] as const

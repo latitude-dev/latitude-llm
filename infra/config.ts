@@ -6,6 +6,7 @@ export interface EnvironmentConfig {
   azCount: number
   enableNat: boolean
   enableClickhouseCompression?: boolean
+  billingOverageReportingEnabled: boolean
   vpcCidr: string
 
   domains: {
@@ -72,6 +73,7 @@ export interface StackConfig {
 
 export const stagingConfig: EnvironmentConfig = {
   name: "staging",
+  billingOverageReportingEnabled: true,
   region: "eu-central-1",
   azCount: 2,
   enableNat: false,
@@ -173,6 +175,7 @@ export const stagingConfig: EnvironmentConfig = {
 
 export const productionConfig: EnvironmentConfig = {
   name: "production",
+  billingOverageReportingEnabled: false,
   region: "eu-central-1",
   azCount: 2,
   enableNat: true,

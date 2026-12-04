@@ -8,6 +8,12 @@ import { parseEnvOptional } from "@platform/env"
 import { Effect, Layer } from "effect"
 import Stripe from "stripe"
 
+// v1 meter events document no error code or status for a duplicate identifier, so the message is matched too.
+const isDuplicateMeterEvent = (cause: unknown, identifier: string) =>
+  cause instanceof Stripe.errors.StripeError &&
+  (cause.code === "duplicate_meter_event" ||
+    (/already exists/i.test(cause.message) && cause.message.includes(identifier)))
+
 export const StripeBillingProviderLive = Layer.effect(
   StripeBillingProvider,
   Effect.all({
@@ -66,26 +72,22 @@ export const StripeBillingProviderLive = Layer.effect(
           input: RecordOverageMeterEventInput,
         ) {
           if (!stripeClient || !proOverageMeterEventName) return
+          const identifier = `${input.organizationId}:${input.periodStart.toISOString()}:${input.periodEnd.toISOString()}:${input.cumulativeOverageCredits}`
           yield* Effect.tryPromise({
             try: () =>
-              stripeClient.billing.meterEvents.create({
-                event_name: proOverageMeterEventName,
-                // Identifier embeds `cumulativeOverageCredits` (the snapshot
-                // observed when the report was enqueued), NOT the delta value
-                // sent to Stripe. This guarantees that bullmq retries — which
-                // re-deliver the same payload — produce the same identifier
-                // and Stripe deduplicates them, even when usage has accrued
-                // between attempts. (Using the delta in the identifier could
-                // cause Stripe to accept overlapping events on retry-after-
-                // partial-failure with concurrent accrual, double-counting
-                // the credits in the overlap.)
-                identifier: `${input.organizationId}:${input.periodStart.toISOString()}:${input.periodEnd.toISOString()}:${input.cumulativeOverageCredits}`,
-                payload: {
-                  stripe_customer_id: input.stripeCustomerId,
-                  value: String(input.overageCreditsToReport),
-                },
-                timestamp: Math.floor(Date.now() / 1000),
-              }),
+              stripeClient.billing.meterEvents
+                .create({
+                  event_name: proOverageMeterEventName,
+                  identifier,
+                  payload: {
+                    stripe_customer_id: input.stripeCustomerId,
+                    value: String(input.overageCreditsToReport),
+                  },
+                  timestamp: Math.floor(Date.now() / 1000),
+                })
+                .catch((cause: unknown) => {
+                  if (!isDuplicateMeterEvent(cause, identifier)) throw cause
+                }),
             catch: (cause) =>
               new OverageReportFailedError({
                 organizationId: input.organizationId,

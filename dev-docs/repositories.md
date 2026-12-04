@@ -68,7 +68,7 @@ The following lists **current** port methods in `packages/domain/*/src/ports/*re
 - **SpanRepository** — `listByTraceId`, `listByProjectId`; `findBySpanId` → `NotFoundError` if missing.
 - **BillingOverrideRepository** — `findOptionalByOrganizationId` (most orgs have no override), `upsert`, `deleteByOrganizationId`.
 - **BillingUsageEventRepository** — `insert` (idempotency-violation tagged), `insertMany`, `findOptionalByKey` (for idempotency lookup).
-- **BillingUsagePeriodRepository** — `upsert`, `appendCreditsForBillingPeriod` (atomic credits + overage recompute), `findOptionalByPeriod`, `findOptionalCurrent`, `advanceReportedOverageCredits`.
+- **BillingUsagePeriodRepository** — `upsert`, `appendCreditsForBillingPeriod` (atomic credits + overage recompute), `findOptionalByPeriod`, `findOptionalCurrent`, `findOptionalOverageReportState` (period plus its pending Stripe report), `reserveOverageReport`, `markOverageReportSending`, `acceptOverageReport`.
 - **StripeSubscriptionLookup** — `findOptionalActiveByOrganizationId` (free-plan orgs have no active subscription).
 
 ### Pending repository verb cleanup

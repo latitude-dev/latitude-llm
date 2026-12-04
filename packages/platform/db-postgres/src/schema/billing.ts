@@ -1,4 +1,5 @@
-import { bigint, index, integer, primaryKey, text, uniqueIndex, varchar } from "drizzle-orm/pg-core"
+import { sql } from "drizzle-orm"
+import { bigint, check, index, integer, primaryKey, text, uniqueIndex, varchar } from "drizzle-orm/pg-core"
 import { cuid, latitudeSchema, organizationRLSPolicy, timestamps, tzTimestamp } from "../schemaHelpers.ts"
 
 export const billingOverrides = latitudeSchema.table(
@@ -56,11 +57,20 @@ export const billingUsagePeriods = latitudeSchema.table(
     consumedCredits: integer("consumed_credits").notNull().default(0),
     overageCredits: integer("overage_credits").notNull().default(0),
     reportedOverageCredits: integer("reported_overage_credits").notNull().default(0),
+    // The four `overage_report_*` columns describe one pending Stripe meter event and are set and cleared together.
+    overageReportFromCredits: integer("overage_report_from_credits"),
+    overageReportToCredits: integer("overage_report_to_credits"),
+    overageReportStripeCustomerId: text("overage_report_stripe_customer_id"),
+    overageReportFirstSentAt: tzTimestamp("overage_report_first_sent_at"),
     overageAmountMills: bigint("overage_amount_mills", { mode: "number" }).notNull().default(0),
     ...timestamps(),
   },
   (t) => [
     organizationRLSPolicy("billing_usage_periods"),
     uniqueIndex("billing_usage_periods_org_period_idx").on(t.organizationId, t.periodStart, t.periodEnd),
+    check(
+      "billing_usage_periods_overage_report_check",
+      sql`num_nonnulls(${t.overageReportFromCredits}, ${t.overageReportToCredits}, ${t.overageReportStripeCustomerId}) IN (0, 3) AND (${t.overageReportFirstSentAt} IS NULL OR ${t.overageReportToCredits} IS NOT NULL)`,
+    ),
   ],
 )
