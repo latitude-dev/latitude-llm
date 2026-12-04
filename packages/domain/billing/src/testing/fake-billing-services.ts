@@ -167,15 +167,22 @@ export const createFakeBillingUsagePeriodRepository = (overrides?: Partial<Billi
         if (periodsByKey.get(key)?.reportedOverageCredits !== report.fromCredits) return
         pendingReportsByKey.set(key, report)
       }),
-    acceptOverageReport: ({ toCredits, ...input }) =>
+    markOverageReportSending: ({ report, sentAt, ...input }) =>
+      Effect.sync(() => {
+        const key = buildPeriodKey(input)
+        const pending = pendingReportsByKey.get(key)
+        if (pending?.toCredits !== report.toCredits || pending.firstSentAt !== null) return
+        pendingReportsByKey.set(key, { ...pending, firstSentAt: sentAt })
+      }),
+    acceptOverageReport: ({ report, ...input }) =>
       Effect.sync(() => {
         const key = buildPeriodKey(input)
         const current = periodsByKey.get(key)
-        if (!current || pendingReportsByKey.get(key)?.toCredits !== toCredits) return
+        if (!current || pendingReportsByKey.get(key)?.toCredits !== report.toCredits) return
         pendingReportsByKey.delete(key)
         periodsByKey.set(key, {
           ...current,
-          reportedOverageCredits: Math.max(current.reportedOverageCredits, toCredits),
+          reportedOverageCredits: Math.max(current.reportedOverageCredits, report.toCredits),
           updatedAt: new Date(),
         })
       }),

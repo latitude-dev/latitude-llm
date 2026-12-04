@@ -259,6 +259,32 @@ describe("reportBillingOverageUseCase", () => {
     expect(await readPeriod()).toMatchObject({ reportedOverageCredits: 0, overageReportToCredits: 100 })
   })
 
+  it("sends a report that was reserved but never sent, however old it is", async () => {
+    const crashBeforeSending: typeof liveRepository = {
+      ...liveRepository,
+      markOverageReportSending: () =>
+        Effect.fail(new RepositoryError({ operation: "mark", cause: new Error("crash") })),
+    }
+    await expect(report(100, crashBeforeSending)).rejects.toThrow()
+    vi.setSystemTime(new Date(STARTED_AT.getTime() + 72 * HOUR_MS))
+
+    expect(await report(150)).toEqual({ status: "reported", reportedOverageCredits: 150 })
+    expect(acceptedValues()).toEqual([100, 50])
+  })
+
+  it("drops a pending report the counter already covers and keeps reporting", async () => {
+    stripe.failures.push("before-accept")
+    await expect(report(100)).rejects.toThrow()
+    await pg.db.update(billingUsagePeriods).set({ reportedOverageCredits: 120 })
+
+    expect(await report(150)).toEqual({ status: "reported", reportedOverageCredits: 150 })
+    expect(acceptedValues()).toEqual([30])
+  })
+
+  it("rejects a partially written pending report", async () => {
+    await expect(pg.db.update(billingUsagePeriods).set({ overageReportToCredits: 100 })).rejects.toThrow()
+  })
+
   it("stops when the counter moved underneath a pending report", async () => {
     stripe.failures.push("before-accept")
     await expect(report(100)).rejects.toThrow()

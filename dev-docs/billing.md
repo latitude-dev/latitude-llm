@@ -112,6 +112,7 @@ Each usage period stores:
 - `overage_credits`
 - `reported_overage_credits`
 - `overage_amount_mills`
+- `overage_report_from_credits`, `overage_report_to_credits`, `overage_report_stripe_customer_id`, `overage_report_first_sent_at`: the [pending report](#pending-reports), if any
 
 `overage_amount_mills` stores thousandths of a dollar (`1 = $0.001`) so the Pro overage rate of `$0.002` per credit is represented exactly as `2` mills per credit without using microcent precision.
 
@@ -259,28 +260,45 @@ Overage flow:
 
 The Stripe adapter uses the configured Pro overage price and Stripe billing meter event name. If the overage price item is not already attached to the subscription, the adapter adds it before reporting usage.
 
-If a Pro spend cap is configured, overage reporting is clamped before Stripe sees it. The workflow computes the maximum overage credits that can be reported while keeping `base subscription + metered overage <= spendingLimitCents`, then reports at most that cumulative overage amount. If trace ingestion slightly overshoots because the request-boundary check is intentionally coarse, Latitude eats that small excess; Stripe is not sent meter events that would make the customer pay above the configured spending limit. Expensive billable AI actions still use `authorizeBillableAction` and Redis reservation to block before execution.
+If a Pro spend cap is configured, overage reporting is clamped before Stripe sees it. The workflow computes the maximum overage credits that can be reported while keeping `base subscription + metered overage <= spendingLimitCents`, then reports at most that cumulative overage amount. If trace ingestion slightly overshoots because the request-boundary check is intentionally coarse, Latitude eats that small excess; Stripe is not sent meter events that would make the customer pay above the configured spending limit. Expensive billable AI actions still use `authorizeBillableAction` and Redis reservation to block before execution. The clamp applies when a report is reserved: a reserved report is sent unchanged even if the cap is lowered before Stripe accepts it.
 
 ### Pending reports
 
-Stripe and Postgres cannot commit together, and a sum meter bills overlapping ranges twice. Each period therefore holds at most one pending report in the `overage_report_*` columns of `billing_usage_periods`: the interval `(from, to]`, the Stripe customer, and the reservation time.
+Stripe and Postgres cannot commit together, and a sum meter bills overlapping ranges twice. Each period therefore holds at most one pending report in the `overage_report_*` columns of `billing_usage_periods`: the interval `(from, to]`, the Stripe customer, and the time of the first send.
 
 - The report is reserved in a single conditional update before the meter event is sent. No database lock is held during Stripe calls.
 - Every attempt and every concurrent workflow sends the pending report unchanged: same identifier, value, and customer. The event timestamp stays the send time, so a late acceptance is still invoiced. Later usage or a changed spending cap only affects the next interval.
 - A Stripe refusal for a duplicate identifier counts as accepted.
 - Acceptance advances `reported_overage_credits` and clears the pending report in one update.
-- The workflow retries for up to `24` hours. A report still pending `23` hours after reservation is never resent, because Stripe no longer guarantees deduplication. The period stops reporting and each later run logs `pending report needs reconciliation against Stripe`.
+- A pending report the counter already covers is discarded with a warning.
+- The workflow retries for up to `24` hours. A report is never resent `23` hours or more after its first send, because Stripe no longer guarantees deduplication. A report that was never sent has no such limit.
 
-To find stopped periods:
+Reporting for a period stops when the resend window has passed, or the counter moved to a value inside the pending interval. Each later run then fails without retrying, with `BillingOverageReconciliationRequiredError`, and logs `Billing overage sync failed`.
+
+To list pending reports that are stopped, or were reserved and not yet sent:
 
 ```sql
 SELECT organization_id, period_start, period_end, reported_overage_credits,
-       overage_report_from_credits, overage_report_to_credits, overage_report_stripe_customer_id, overage_report_reserved_at
+       overage_report_from_credits, overage_report_to_credits,
+       overage_report_stripe_customer_id, overage_report_first_sent_at
 FROM latitude.billing_usage_periods
-WHERE overage_report_reserved_at < now() - interval '23 hours';
+WHERE overage_report_to_credits IS NOT NULL
+  AND (overage_report_first_sent_at IS NULL
+       OR overage_report_first_sent_at < now() - interval '23 hours'
+       OR reported_overage_credits <> overage_report_from_credits);
 ```
 
-To reconcile one, establish from Stripe whether the meter event `{organizationId}:{periodStart}:{periodEnd}:{to}` was accepted. In a single update, clear the four `overage_report_*` columns and, only if it was accepted, set `reported_overage_credits` to `to`. The next usage in the period reports the remainder. If the period receives no more usage, report the remainder manually.
+To reconcile a stopped report, find the requests for meter event `{organizationId}:{periodStart}:{periodEnd}:{to}` in the Stripe request logs. Change the row in a single update that clears all four `overage_report_*` columns:
+
+| Evidence | `reported_overage_credits` |
+| --- | --- |
+| Stripe accepted the event | set to the greater of its current value and `to` |
+| Stripe rejected every attempt, or none arrived | leave unchanged |
+| Neither can be shown | leave the report pending. If the period must be unblocked, set it as if accepted and record the interval as possibly unbilled |
+
+Never clear the report without advancing the counter unless non-acceptance is shown: the next report would cover the same credits under a different identifier. Fix the cause of a rejection first. If the counter had already moved past `from` and the event was accepted, the credits between `from` and the previous counter value were billed twice and need a credit.
+
+The next usage in the period reports the remainder. If the period receives no more usage, report the remainder manually.
 
 ## Retention Entitlements
 

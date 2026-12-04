@@ -8,10 +8,11 @@ import { parseEnvOptional } from "@platform/env"
 import { Effect, Layer } from "effect"
 import Stripe from "stripe"
 
-// v1 meter events document no error code for a duplicate identifier, so the message is matched too.
+// v1 meter events document no error code or status for a duplicate identifier, so the message is matched too.
 const isDuplicateMeterEvent = (cause: unknown, identifier: string) =>
-  cause instanceof Stripe.errors.StripeInvalidRequestError &&
-  (cause.code === "duplicate_meter_event" || cause.message.includes(`already exists with identifier ${identifier}`))
+  cause instanceof Stripe.errors.StripeError &&
+  (cause.code === "duplicate_meter_event" ||
+    (/already exists/i.test(cause.message) && cause.message.includes(identifier)))
 
 export const StripeBillingProviderLive = Layer.effect(
   StripeBillingProvider,

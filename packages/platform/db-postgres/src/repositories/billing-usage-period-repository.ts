@@ -38,11 +38,11 @@ const toPendingReport = (row: typeof billingUsagePeriods.$inferSelect): PendingO
     overageReportFromCredits: fromCredits,
     overageReportToCredits: toCredits,
     overageReportStripeCustomerId: stripeCustomerId,
-    overageReportReservedAt: reservedAt,
+    overageReportFirstSentAt: firstSentAt,
   } = row
-  if (fromCredits === null || toCredits === null || stripeCustomerId === null || reservedAt === null) return null
+  if (fromCredits === null || toCredits === null || stripeCustomerId === null) return null
 
-  return { fromCredits, toCredits, stripeCustomerId, reservedAt }
+  return { fromCredits, toCredits, stripeCustomerId, firstSentAt }
 }
 
 const wherePeriod = ({ organizationId, periodStart, periodEnd }: BillingPeriodKey) =>
@@ -50,6 +50,14 @@ const wherePeriod = ({ organizationId, periodStart, periodEnd }: BillingPeriodKe
     eq(billingUsagePeriods.organizationId, organizationId),
     eq(billingUsagePeriods.periodStart, periodStart),
     eq(billingUsagePeriods.periodEnd, periodEnd),
+  )
+
+const wherePendingReport = (key: BillingPeriodKey, report: PendingOverageReport) =>
+  and(
+    wherePeriod(key),
+    eq(billingUsagePeriods.overageReportFromCredits, report.fromCredits),
+    eq(billingUsagePeriods.overageReportToCredits, report.toCredits),
+    eq(billingUsagePeriods.overageReportStripeCustomerId, report.stripeCustomerId),
   )
 
 const excludedPlanSlug = sql.raw("excluded.plan_slug")
@@ -64,6 +72,9 @@ type AppendCreditsInput = Parameters<
 >[0]
 type FindPeriodInput = Parameters<(typeof BillingUsagePeriodRepository)["Service"]["findOptionalByPeriod"]>[0]
 type ReserveOverageReportInput = Parameters<(typeof BillingUsagePeriodRepository)["Service"]["reserveOverageReport"]>[0]
+type MarkOverageReportSendingInput = Parameters<
+  (typeof BillingUsagePeriodRepository)["Service"]["markOverageReportSending"]
+>[0]
 type AcceptOverageReportInput = Parameters<(typeof BillingUsagePeriodRepository)["Service"]["acceptOverageReport"]>[0]
 
 export const BillingUsagePeriodRepositoryLive = Layer.succeed(BillingUsagePeriodRepository, {
@@ -202,7 +213,7 @@ END`,
           overageReportFromCredits: input.report.fromCredits,
           overageReportToCredits: input.report.toCredits,
           overageReportStripeCustomerId: input.report.stripeCustomerId,
-          overageReportReservedAt: input.report.reservedAt,
+          overageReportFirstSentAt: input.report.firstSentAt,
           updatedAt: new Date(),
         })
         .where(
@@ -214,6 +225,17 @@ END`,
         ),
     )
   }),
+  markOverageReportSending: Effect.fn("dbPostgres.billingUsagePeriod.markOverageReportSending")(function* (
+    input: MarkOverageReportSendingInput,
+  ) {
+    const sqlClient = (yield* SqlClient) as SqlClientShape<Operator>
+    yield* sqlClient.query((db) =>
+      db
+        .update(billingUsagePeriods)
+        .set({ overageReportFirstSentAt: input.sentAt, updatedAt: new Date() })
+        .where(and(wherePendingReport(input, input.report), isNull(billingUsagePeriods.overageReportFirstSentAt))),
+    )
+  }),
   acceptOverageReport: Effect.fn("dbPostgres.billingUsagePeriod.acceptOverageReport")(function* (
     input: AcceptOverageReportInput,
   ) {
@@ -222,14 +244,14 @@ END`,
       db
         .update(billingUsagePeriods)
         .set({
-          reportedOverageCredits: sql`GREATEST(${billingUsagePeriods.reportedOverageCredits}, ${input.toCredits}::integer)`,
+          reportedOverageCredits: sql`GREATEST(${billingUsagePeriods.reportedOverageCredits}, ${input.report.toCredits}::integer)`,
           overageReportFromCredits: null,
           overageReportToCredits: null,
           overageReportStripeCustomerId: null,
-          overageReportReservedAt: null,
+          overageReportFirstSentAt: null,
           updatedAt: new Date(),
         })
-        .where(and(wherePeriod(input), eq(billingUsagePeriods.overageReportToCredits, input.toCredits))),
+        .where(wherePendingReport(input, input.report)),
     )
   }),
   findOptionalCurrent: Effect.fn("dbPostgres.billingUsagePeriod.findOptionalCurrent")(function* (

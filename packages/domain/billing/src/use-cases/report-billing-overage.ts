@@ -38,7 +38,7 @@ export type ReportBillingOverageResult =
       readonly reportedOverageCredits: number
       readonly pendingFromCredits: number
       readonly pendingToCredits: number
-      readonly pendingReservedAt: string
+      readonly pendingFirstSentAt: string | null
     }
 
 const skipped = (reason: Extract<ReportBillingOverageResult, { status: "skipped" }>["reason"]) =>
@@ -67,34 +67,51 @@ const reportableOverageCredits = Effect.fn("billing.reportableOverageCredits")(f
   )
 })
 
-const sendPendingReport = Effect.fn("billing.sendPendingOverageReport")(function* (
+const settlePendingReport = Effect.fn("billing.settlePendingOverageReport")(function* (
   periodKey: BillingPeriodKey,
   period: BillingUsagePeriod,
   pendingReport: PendingOverageReport,
 ) {
+  const { fromCredits, toCredits, firstSentAt } = pendingReport
+  const periods = yield* BillingUsagePeriodRepository
+
+  if (period.reportedOverageCredits >= toCredits) {
+    // Only a writer that ignores pending reports, such as an older release mid-rollout, gets here.
+    yield* Effect.logWarning("Discarding a pending overage report the counter already covers", {
+      ...periodKey,
+      reportedOverageCredits: period.reportedOverageCredits,
+      pendingReport,
+    })
+    yield* periods.acceptOverageReport({ ...periodKey, report: pendingReport })
+    return "discarded" as const
+  }
+
   if (
-    period.reportedOverageCredits !== pendingReport.fromCredits ||
-    Date.now() - pendingReport.reservedAt.getTime() >= BILLING_OVERAGE_RESEND_WINDOW_MS
+    period.reportedOverageCredits !== fromCredits ||
+    (firstSentAt !== null && Date.now() - firstSentAt.getTime() >= BILLING_OVERAGE_RESEND_WINDOW_MS)
   ) {
     return {
       status: "reconciliation-required",
       reportedOverageCredits: period.reportedOverageCredits,
-      pendingFromCredits: pendingReport.fromCredits,
-      pendingToCredits: pendingReport.toCredits,
-      pendingReservedAt: pendingReport.reservedAt.toISOString(),
+      pendingFromCredits: fromCredits,
+      pendingToCredits: toCredits,
+      pendingFirstSentAt: firstSentAt?.toISOString() ?? null,
     } satisfies ReportBillingOverageResult
+  }
+
+  if (firstSentAt === null) {
+    yield* periods.markOverageReportSending({ ...periodKey, report: pendingReport, sentAt: new Date() })
   }
 
   const provider = yield* StripeBillingProvider
   yield* provider.recordOverageMeterEvent({
     ...periodKey,
     stripeCustomerId: pendingReport.stripeCustomerId,
-    overageCreditsToReport: pendingReport.toCredits - pendingReport.fromCredits,
-    cumulativeOverageCredits: pendingReport.toCredits,
+    overageCreditsToReport: toCredits - fromCredits,
+    cumulativeOverageCredits: toCredits,
   })
-  const periods = yield* BillingUsagePeriodRepository
-  yield* periods.acceptOverageReport({ ...periodKey, toCredits: pendingReport.toCredits })
-  return null
+  yield* periods.acceptOverageReport({ ...periodKey, report: pendingReport })
+  return "sent" as const
 })
 
 const reserveNextReport = Effect.fn("billing.reserveOverageReport")(function* (
@@ -120,7 +137,7 @@ const reserveNextReport = Effect.fn("billing.reserveOverageReport")(function* (
   const periods = yield* BillingUsagePeriodRepository
   yield* periods.reserveOverageReport({
     ...periodKey,
-    report: { fromCredits, toCredits, stripeCustomerId: subscription.stripeCustomerId, reservedAt: new Date() },
+    report: { fromCredits, toCredits, stripeCustomerId: subscription.stripeCustomerId, firstSentAt: null },
   })
   return null
 })
@@ -150,9 +167,9 @@ export const reportBillingOverageUseCase = Effect.fn("billing.reportOverage")(fu
     if (period.planSlug !== PRO_PLAN_CONFIG.slug) return skipped("not-pro-plan")
 
     if (pendingReport) {
-      const stopped = yield* sendPendingReport(periodKey, period, pendingReport)
-      if (stopped) return stopped
-      accepted = true
+      const outcome = yield* settlePendingReport(periodKey, period, pendingReport)
+      if (outcome === "sent") accepted = true
+      else if (outcome !== "discarded") return outcome
       continue
     }
 

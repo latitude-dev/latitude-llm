@@ -1,7 +1,7 @@
 {
   "version": "8",
   "dialect": "postgres",
-  "id": "70e8ba4f-5986-4ee9-9d97-685183beae97",
+  "id": "55ee6a34-8210-4e1f-801c-b613291313b0",
   "prevIds": [
     "b7972aa5-490d-48fd-93b3-6885e2624abd"
   ],
@@ -3897,7 +3897,7 @@
       "default": null,
       "generated": null,
       "identity": null,
-      "name": "overage_report_reserved_at",
+      "name": "overage_report_first_sent_at",
       "entityType": "columns",
       "schema": "latitude",
       "table": "billing_usage_periods"
@@ -14837,6 +14837,13 @@
       "schema": "latitude",
       "table": "signals",
       "entityType": "uniques"
+    },
+    {
+      "value": "num_nonnulls(\"overage_report_from_credits\", \"overage_report_to_credits\", \"overage_report_stripe_customer_id\") IN (0, 3) AND (\"overage_report_first_sent_at\" IS NULL OR \"overage_report_to_credits\" IS NOT NULL)",
+      "name": "billing_usage_periods_overage_report_check",
+      "entityType": "checks",
+      "schema": "latitude",
+      "table": "billing_usage_periods"
     },
     {
       "value": "\"id\" = 1",
