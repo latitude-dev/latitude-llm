@@ -23,7 +23,7 @@ export interface PendingOverageReport {
   readonly fromCredits: number
   readonly toCredits: number
   readonly stripeCustomerId: string
-  /** `null` until the first attempt to send it, so Stripe cannot hold it yet. */
+  /** `null` until the first attempt to send it, so Stripe cannot hold it. */
   readonly firstSentAt: Date | null
 }
 
@@ -56,9 +56,16 @@ export class BillingUsagePeriodRepository extends Context.Service<
     reserveOverageReport: (
       input: BillingPeriodKey & { readonly report: PendingOverageReport },
     ) => Effect.Effect<void, RepositoryError, SqlClient>
-    /** Records `sentAt` as the first send of the matching pending report, keeping any earlier value. */
+    /**
+     * Records `sentAt` as the first send of the matching pending report, keeping any earlier value.
+     * `false` means the report is no longer pending or the counter left `fromCredits`: do not send it.
+     */
     markOverageReportSending: (
       input: BillingPeriodKey & { readonly report: PendingOverageReport; readonly sentAt: Date },
+    ) => Effect.Effect<boolean, RepositoryError, SqlClient>
+    /** Clears the matching pending report without moving the counter, only if it was never attempted. */
+    discardUnsentOverageReport: (
+      input: BillingPeriodKey & { readonly report: PendingOverageReport },
     ) => Effect.Effect<void, RepositoryError, SqlClient>
     /**
      * Atomically advances `reportedOverageCredits` to the report's `toCredits` and clears it. Does

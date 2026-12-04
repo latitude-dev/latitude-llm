@@ -541,6 +541,7 @@ function createTaskDefinition(
           workflows: [
             { name: "LAT_WORKFLOWS_HEALTH_PORT", value: "8080" },
             { name: "LAT_TEMPORAL_MAX_CONCURRENT_ACTIVITY_TASKS", value: "4" },
+            { name: "LAT_BILLING_OVERAGE_REPORTING_ENABLED", value: String(config.billingOverageReportingEnabled) },
             nodeOptions,
             ...temporalEnvVars,
           ],

@@ -77,6 +77,7 @@ export {
   NoCreditsRemainingError,
   NoSubscriptionFoundError,
   OverageReportFailedError,
+  OverageReportingDisabledError,
   UnknownStripePlanError,
   UsageEventAlreadyRecordedError,
 } from "./errors.ts"

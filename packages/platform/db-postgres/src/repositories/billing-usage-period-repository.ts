@@ -60,6 +60,13 @@ const wherePendingReport = (key: BillingPeriodKey, report: PendingOverageReport)
     eq(billingUsagePeriods.overageReportStripeCustomerId, report.stripeCustomerId),
   )
 
+const noPendingReport = {
+  overageReportFromCredits: null,
+  overageReportToCredits: null,
+  overageReportStripeCustomerId: null,
+  overageReportFirstSentAt: null,
+}
+
 const excludedPlanSlug = sql.raw("excluded.plan_slug")
 const excludedConsumedCredits = sql.raw("excluded.consumed_credits")
 const excludedIncludedCredits = sql.raw("excluded.included_credits")
@@ -74,6 +81,9 @@ type FindPeriodInput = Parameters<(typeof BillingUsagePeriodRepository)["Service
 type ReserveOverageReportInput = Parameters<(typeof BillingUsagePeriodRepository)["Service"]["reserveOverageReport"]>[0]
 type MarkOverageReportSendingInput = Parameters<
   (typeof BillingUsagePeriodRepository)["Service"]["markOverageReportSending"]
+>[0]
+type DiscardUnsentOverageReportInput = Parameters<
+  (typeof BillingUsagePeriodRepository)["Service"]["discardUnsentOverageReport"]
 >[0]
 type AcceptOverageReportInput = Parameters<(typeof BillingUsagePeriodRepository)["Service"]["acceptOverageReport"]>[0]
 
@@ -229,10 +239,32 @@ END`,
     input: MarkOverageReportSendingInput,
   ) {
     const sqlClient = (yield* SqlClient) as SqlClientShape<Operator>
+    const claimed = yield* sqlClient.query((db) =>
+      db
+        .update(billingUsagePeriods)
+        .set({
+          overageReportFirstSentAt: sql`COALESCE(${billingUsagePeriods.overageReportFirstSentAt}, ${input.sentAt.toISOString()}::timestamptz)`,
+          updatedAt: new Date(),
+        })
+        .where(
+          and(
+            wherePendingReport(input, input.report),
+            eq(billingUsagePeriods.reportedOverageCredits, input.report.fromCredits),
+          ),
+        )
+        .returning({ id: billingUsagePeriods.id }),
+    )
+
+    return claimed.length > 0
+  }),
+  discardUnsentOverageReport: Effect.fn("dbPostgres.billingUsagePeriod.discardUnsentOverageReport")(function* (
+    input: DiscardUnsentOverageReportInput,
+  ) {
+    const sqlClient = (yield* SqlClient) as SqlClientShape<Operator>
     yield* sqlClient.query((db) =>
       db
         .update(billingUsagePeriods)
-        .set({ overageReportFirstSentAt: input.sentAt, updatedAt: new Date() })
+        .set({ ...noPendingReport, updatedAt: new Date() })
         .where(and(wherePendingReport(input, input.report), isNull(billingUsagePeriods.overageReportFirstSentAt))),
     )
   }),
@@ -245,10 +277,7 @@ END`,
         .update(billingUsagePeriods)
         .set({
           reportedOverageCredits: sql`GREATEST(${billingUsagePeriods.reportedOverageCredits}, ${input.report.toCredits}::integer)`,
-          overageReportFromCredits: null,
-          overageReportToCredits: null,
-          overageReportStripeCustomerId: null,
-          overageReportFirstSentAt: null,
+          ...noPendingReport,
           updatedAt: new Date(),
         })
         .where(wherePendingReport(input, input.report)),

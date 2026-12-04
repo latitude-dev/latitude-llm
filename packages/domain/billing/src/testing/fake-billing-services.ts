@@ -123,6 +123,14 @@ export const createFakeBillingUsageEventRepository = (overrides?: Partial<Billin
 export const createFakeBillingUsagePeriodRepository = (overrides?: Partial<BillingUsagePeriodRepositoryShape>) => {
   const periodsByKey = new Map<string, BillingUsagePeriod>()
   const pendingReportsByKey = new Map<string, PendingOverageReport>()
+  const matchingPendingReport = (key: string, report: PendingOverageReport) => {
+    const pending = pendingReportsByKey.get(key)
+    return pending?.fromCredits === report.fromCredits &&
+      pending.toCredits === report.toCredits &&
+      pending.stripeCustomerId === report.stripeCustomerId
+      ? pending
+      : undefined
+  }
 
   const repository: BillingUsagePeriodRepositoryShape = {
     upsert: (period) =>
@@ -170,15 +178,21 @@ export const createFakeBillingUsagePeriodRepository = (overrides?: Partial<Billi
     markOverageReportSending: ({ report, sentAt, ...input }) =>
       Effect.sync(() => {
         const key = buildPeriodKey(input)
-        const pending = pendingReportsByKey.get(key)
-        if (pending?.toCredits !== report.toCredits || pending.firstSentAt !== null) return
-        pendingReportsByKey.set(key, { ...pending, firstSentAt: sentAt })
+        const pending = matchingPendingReport(key, report)
+        if (!pending || periodsByKey.get(key)?.reportedOverageCredits !== report.fromCredits) return false
+        pendingReportsByKey.set(key, { ...pending, firstSentAt: pending.firstSentAt ?? sentAt })
+        return true
+      }),
+    discardUnsentOverageReport: ({ report, ...input }) =>
+      Effect.sync(() => {
+        const key = buildPeriodKey(input)
+        if (matchingPendingReport(key, report)?.firstSentAt === null) pendingReportsByKey.delete(key)
       }),
     acceptOverageReport: ({ report, ...input }) =>
       Effect.sync(() => {
         const key = buildPeriodKey(input)
         const current = periodsByKey.get(key)
-        if (!current || pendingReportsByKey.get(key)?.toCredits !== report.toCredits) return
+        if (!current || !matchingPendingReport(key, report)) return
         pendingReportsByKey.delete(key)
         periodsByKey.set(key, {
           ...current,

@@ -13,6 +13,13 @@ export const billingEnforcementEnabled: Effect.Effect<boolean> = Effect.suspend(
   ),
 )
 
+export const billingOverageReportingEnabled: Effect.Effect<boolean> = Effect.suspend(() =>
+  parseEnv("LAT_BILLING_OVERAGE_REPORTING_ENABLED", "boolean", false).pipe(
+    Effect.mapError((error) => invalidConfig(error.message)),
+    Effect.orDie,
+  ),
+)
+
 export const selfHostedRetentionDays: Effect.Effect<number> = Effect.suspend(() =>
   parseEnv("LAT_TELEMETRY_RETENTION_DAYS", "number", SELF_HOSTED_PLAN_CONFIG.retentionDays).pipe(
     Effect.mapError((error) => invalidConfig(error.message)),

@@ -1,4 +1,8 @@
-import { type ReportBillingOverageResult, reportBillingOverageUseCase } from "@domain/billing"
+import {
+  OverageReportingDisabledError,
+  type ReportBillingOverageResult,
+  reportBillingOverageUseCase,
+} from "@domain/billing"
 import { OrganizationId } from "@domain/shared"
 import {
   BillingUsagePeriodRepositoryLive,
@@ -104,7 +108,13 @@ export const reportBillingOverage = (
         }),
       ),
       Effect.tapError((error) =>
-        Effect.sync(() => logger.error("Billing overage sync failed", { ...input, error: serializeError(error) })),
+        Effect.sync(() => {
+          if (error instanceof OverageReportingDisabledError) {
+            logger.warn("Billing overage sync deferred: reporting is disabled", input)
+            return
+          }
+          logger.error("Billing overage sync failed", { ...input, error: serializeError(error) })
+        }),
       ),
       Effect.mapError((cause) =>
         cause instanceof BillingOverageReconciliationRequiredError

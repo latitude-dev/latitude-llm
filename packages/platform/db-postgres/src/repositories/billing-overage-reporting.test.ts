@@ -140,6 +140,11 @@ const failingCheckpoint: typeof liveRepository = {
   acceptOverageReport: () => Effect.fail(new RepositoryError({ operation: "accept", cause: new Error("db down") })),
 }
 
+const crashBeforeSending: typeof liveRepository = {
+  ...liveRepository,
+  markOverageReportSending: () => Effect.fail(new RepositoryError({ operation: "mark", cause: new Error("crash") })),
+}
+
 const readPeriod = async () => {
   const [row] = await pg.db
     .select()
@@ -156,6 +161,7 @@ describe("reportBillingOverageUseCase", () => {
   beforeEach(async () => {
     vi.useFakeTimers({ toFake: ["Date"] })
     vi.setSystemTime(STARTED_AT)
+    vi.stubEnv("LAT_BILLING_OVERAGE_REPORTING_ENABLED", "true")
     stripe.accepted.length = 0
     stripe.sent.length = 0
     stripe.attachedPrices.length = 0
@@ -177,6 +183,7 @@ describe("reportBillingOverageUseCase", () => {
 
   afterEach(() => {
     vi.useRealTimers()
+    vi.unstubAllEnvs()
   })
 
   it("does nothing when the Stripe billing provider is not configured", async () => {
@@ -260,11 +267,6 @@ describe("reportBillingOverageUseCase", () => {
   })
 
   it("sends a report that was reserved but never sent, however old it is", async () => {
-    const crashBeforeSending: typeof liveRepository = {
-      ...liveRepository,
-      markOverageReportSending: () =>
-        Effect.fail(new RepositoryError({ operation: "mark", cause: new Error("crash") })),
-    }
     await expect(report(100, crashBeforeSending)).rejects.toThrow()
     vi.setSystemTime(new Date(STARTED_AT.getTime() + 72 * HOUR_MS))
 
@@ -272,13 +274,60 @@ describe("reportBillingOverageUseCase", () => {
     expect(acceptedValues()).toEqual([100, 50])
   })
 
-  it("drops a pending report the counter already covers and keeps reporting", async () => {
-    stripe.failures.push("before-accept")
-    await expect(report(100)).rejects.toThrow()
-    await pg.db.update(billingUsagePeriods).set({ reportedOverageCredits: 120 })
+  it.each([
+    { counter: 60, expected: [90] },
+    { counter: 120, expected: [30] },
+  ])("replaces a never-attempted report when the counter moved to $counter", async ({ counter, expected }) => {
+    await expect(report(100, crashBeforeSending)).rejects.toThrow()
+    await pg.db.update(billingUsagePeriods).set({ reportedOverageCredits: counter })
 
     expect(await report(150)).toEqual({ status: "reported", reportedOverageCredits: 150 })
-    expect(acceptedValues()).toEqual([30])
+    expect(acceptedValues()).toEqual(expected)
+  })
+
+  it("keeps an attempted report as evidence when the counter passed it", async () => {
+    await expect(report(100, failingCheckpoint)).rejects.toThrow()
+    await pg.db.update(billingUsagePeriods).set({ reportedOverageCredits: 150 })
+
+    expect(await report(150)).toMatchObject({
+      status: "reconciliation-required",
+      reportedOverageCredits: 150,
+      pendingFromCredits: 0,
+      pendingToCredits: 100,
+    })
+    expect((await readPeriod())?.overageReportToCredits).toBe(100)
+  })
+
+  it("clears an attempted report the counter matches exactly and keeps reporting", async () => {
+    await expect(report(100, failingCheckpoint)).rejects.toThrow()
+    await pg.db.update(billingUsagePeriods).set({ reportedOverageCredits: 100 })
+
+    expect(await report(150)).toEqual({ status: "reported", reportedOverageCredits: 150 })
+    expect(acceptedValues()).toEqual([100, 50])
+  })
+
+  it("does not send a report when the counter moves just before the send", async () => {
+    const overtaken: typeof liveRepository = {
+      ...liveRepository,
+      markOverageReportSending: (input) =>
+        Effect.promise(() => pg.db.update(billingUsagePeriods).set({ reportedOverageCredits: 60 })).pipe(
+          Effect.andThen(liveRepository.markOverageReportSending(input)),
+        ),
+    }
+
+    expect(await report(100, overtaken)).toEqual({ status: "reported", reportedOverageCredits: 100 })
+
+    expect(stripe.sent.map((event) => event.payload.value)).toEqual(["40"])
+  })
+
+  it("defers without reserving or sending while reporting is disabled", async () => {
+    vi.stubEnv("LAT_BILLING_OVERAGE_REPORTING_ENABLED", "false")
+    await expect(report(150)).rejects.toMatchObject({ _tag: "OverageReportingDisabledError" })
+    expect(await readPeriod()).toMatchObject({ reportedOverageCredits: 0, overageReportToCredits: null })
+    expect(stripe.sent).toEqual([])
+
+    vi.stubEnv("LAT_BILLING_OVERAGE_REPORTING_ENABLED", "true")
+    expect(await report(150)).toEqual({ status: "reported", reportedOverageCredits: 150 })
   })
 
   it("rejects a partially written pending report", async () => {

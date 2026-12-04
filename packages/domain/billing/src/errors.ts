@@ -40,6 +40,13 @@ export class OverageReportFailedError extends Data.TaggedError("OverageReportFai
   readonly httpMessage = "Failed to report billing overage to Stripe"
 }
 
+export class OverageReportingDisabledError extends Data.TaggedError("OverageReportingDisabledError")<{
+  readonly organizationId: string
+}> {
+  readonly httpStatus = 503
+  readonly httpMessage = "Billing overage reporting is disabled; the report is deferred"
+}
+
 export class AIMeteringRecordError extends Data.TaggedError("AIMeteringRecordError")<{
   readonly organizationId: string
   readonly action: string

@@ -1,11 +1,13 @@
 import { type OrganizationId, SettingsReader } from "@domain/shared"
 import { Effect } from "effect"
+import { billingOverageReportingEnabled } from "../config.ts"
 import {
   BILLING_OVERAGE_RESEND_WINDOW_MS,
   calculateMaxReportableOverageCreditsForCap,
   PRO_PLAN_CONFIG,
 } from "../constants.ts"
 import type { BillingUsagePeriod } from "../entities/billing-usage-period.ts"
+import { OverageReportingDisabledError } from "../errors.ts"
 import {
   type BillingPeriodKey,
   BillingUsagePeriodRepository,
@@ -75,15 +77,15 @@ const settlePendingReport = Effect.fn("billing.settlePendingOverageReport")(func
   const { fromCredits, toCredits, firstSentAt } = pendingReport
   const periods = yield* BillingUsagePeriodRepository
 
-  if (period.reportedOverageCredits >= toCredits) {
-    // Only a writer that ignores pending reports, such as an older release mid-rollout, gets here.
-    yield* Effect.logWarning("Discarding a pending overage report the counter already covers", {
-      ...periodKey,
-      reportedOverageCredits: period.reportedOverageCredits,
-      pendingReport,
-    })
+  if (period.reportedOverageCredits === toCredits) {
+    yield* Effect.logWarning("Clearing a pending overage report the counter already matches", periodKey)
     yield* periods.acceptOverageReport({ ...periodKey, report: pendingReport })
-    return "discarded" as const
+    return "reread" as const
+  }
+
+  if (firstSentAt === null && period.reportedOverageCredits > fromCredits) {
+    yield* periods.discardUnsentOverageReport({ ...periodKey, report: pendingReport })
+    return "reread" as const
   }
 
   if (
@@ -99,9 +101,8 @@ const settlePendingReport = Effect.fn("billing.settlePendingOverageReport")(func
     } satisfies ReportBillingOverageResult
   }
 
-  if (firstSentAt === null) {
-    yield* periods.markOverageReportSending({ ...periodKey, report: pendingReport, sentAt: new Date() })
-  }
+  const claimed = yield* periods.markOverageReportSending({ ...periodKey, report: pendingReport, sentAt: new Date() })
+  if (!claimed) return "reread" as const
 
   const provider = yield* StripeBillingProvider
   yield* provider.recordOverageMeterEvent({
@@ -150,6 +151,10 @@ export const reportBillingOverageUseCase = Effect.fn("billing.reportOverage")(fu
 
   const provider = yield* StripeBillingProvider
   if (!(yield* provider.isConfigured())) return skipped("provider-not-configured")
+  // Failing, not skipping, keeps the caller retrying: a period may get no further usage to trigger another report.
+  if (!(yield* billingOverageReportingEnabled)) {
+    return yield* new OverageReportingDisabledError({ organizationId: input.organizationId })
+  }
 
   const periods = yield* BillingUsagePeriodRepository
   const periodKey = {
@@ -169,7 +174,7 @@ export const reportBillingOverageUseCase = Effect.fn("billing.reportOverage")(fu
     if (pendingReport) {
       const outcome = yield* settlePendingReport(periodKey, period, pendingReport)
       if (outcome === "sent") accepted = true
-      else if (outcome !== "discarded") return outcome
+      else if (outcome !== "reread") return outcome
       continue
     }
 
