@@ -26,6 +26,12 @@ Application CI copies the latest registered task family and updates image and lo
 
 Test resource changes in staging before production. Keep the previous task revision for rollback. A lower task count is a separate availability decision; a smaller task size does not require fewer replicas.
 
+## Application observability
+
+`@repo/observability` exports traces with the shared OpenTelemetry NodeSDK and disables metric readers explicitly. HTTP instrumentations and Hono middleware retain APM spans without exporting custom HTTP metrics. Logs and production synthetic health checks remain enabled. ECS autoscaling uses AWS CPU and memory utilization metrics.
+
+Taxonomy telemetry remains available through APM spans and structured logs. Datadog span-based metric definitions are configured separately from the application: stopping their generation requires an approved Datadog configuration change. Deploying the application alone does not remove existing span-based metrics.
+
 ## ClickHouse HTTP compression
 
 Application HTTP compression is opt-in through `LAT_CLICKHOUSE_COMPRESSION_ENABLED`, with a default of `false`. The client compresses request bodies and negotiates gzip responses when enabled. A `ClickhouseConfig.compression` override takes precedence over the environment setting.
