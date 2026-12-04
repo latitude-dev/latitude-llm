@@ -175,7 +175,7 @@ export const stagingConfig: EnvironmentConfig = {
 
 export const productionConfig: EnvironmentConfig = {
   name: "production",
-  billingOverageReportingEnabled: false,
+  billingOverageReportingEnabled: true,
   region: "eu-central-1",
   azCount: 2,
   enableNat: true,
