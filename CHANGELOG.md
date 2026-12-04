@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## v0.3.129 - 2026-12-04
+
+### Billing
+
+- Persisted each overage usage report before sending it to Stripe, so retries and concurrent workflows resend the same interval instead of billing overlapping ones. A report too old to resend safely stops its billing period for manual reconciliation (ref: #4977).
+
+### Deployment and operations
+
+- Added `LAT_BILLING_OVERAGE_REPORTING_ENABLED`, which defaults to off. This release applies a database migration and defers overage reporting until the flag is enabled (ref: #4977).
+
 ## v0.3.128 - 2026-11-30
 
 The v0.3.127 production deploy failed its test gate, so this is the first production release to include the v0.3.127 changes below.
