@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## v0.3.130 - 2026-12-04
+
+### Observability
+
+- Disabled Latitude's custom HTTP metric export while preserving traces, logs and APM, and removed the retired taxonomy metric setup and dashboard files (ref: #4980).
+
+### Deployment and operations
+
+- Prepared the production overage reporting setting for a separate manual infrastructure apply; application releases preserve the existing disabled task setting (ref: #4979).
+
 ## v0.3.129 - 2026-12-04
 
 ### Billing
