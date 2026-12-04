@@ -7,16 +7,14 @@ import {
   type BillingUsagePeriod,
   type BillingUsagePeriodRepository,
   calculateOverageAmountMills,
+  type PendingOverageReport,
   persistedIncludedCreditsForPlan,
   type StripeBillingProvider,
   type StripeSubscriptionLookup,
   type StripeSubscriptionRow,
 } from "../index.ts"
 import type { BillingOverrideRepository } from "../ports/billing-override-repository.ts"
-import type {
-  AdvanceReportedOverageCreditsInput,
-  AppendBillingPeriodCreditsInput,
-} from "../ports/billing-usage-period-repository.ts"
+import type { AppendBillingPeriodCreditsInput } from "../ports/billing-usage-period-repository.ts"
 
 type BillingOverrideRepositoryShape = (typeof BillingOverrideRepository)["Service"]
 type BillingUsageEventRepositoryShape = (typeof BillingUsageEventRepository)["Service"]
@@ -124,6 +122,7 @@ export const createFakeBillingUsageEventRepository = (overrides?: Partial<Billin
 
 export const createFakeBillingUsagePeriodRepository = (overrides?: Partial<BillingUsagePeriodRepositoryShape>) => {
   const periodsByKey = new Map<string, BillingUsagePeriod>()
+  const pendingReportsByKey = new Map<string, PendingOverageReport>()
 
   const repository: BillingUsagePeriodRepositoryShape = {
     upsert: (period) =>
@@ -155,28 +154,30 @@ export const createFakeBillingUsagePeriodRepository = (overrides?: Partial<Billi
       }),
     findOptionalByPeriod: ({ organizationId, periodStart, periodEnd }) =>
       Effect.succeed(periodsByKey.get(buildPeriodKey({ organizationId, periodStart, periodEnd })) ?? null),
-    advanceReportedOverageCredits: ({
-      organizationId,
-      periodStart,
-      periodEnd,
-      reportedOverageCredits,
-    }: AdvanceReportedOverageCreditsInput) =>
+    findOptionalOverageReportState: (input) =>
       Effect.sync(() => {
-        const key = buildPeriodKey({ organizationId, periodStart, periodEnd })
+        const key = buildPeriodKey(input)
+        const period = periodsByKey.get(key)
+        return period ? { period, pendingReport: pendingReportsByKey.get(key) ?? null } : null
+      }),
+    reserveOverageReport: ({ report, ...input }) =>
+      Effect.sync(() => {
+        const key = buildPeriodKey(input)
+        if (pendingReportsByKey.has(key)) return
+        if (periodsByKey.get(key)?.reportedOverageCredits !== report.fromCredits) return
+        pendingReportsByKey.set(key, report)
+      }),
+    acceptOverageReport: ({ toCredits, ...input }) =>
+      Effect.sync(() => {
+        const key = buildPeriodKey(input)
         const current = periodsByKey.get(key)
-        if (!current) return null
-        // Forward-only: mirror the production CAS so the test fake never
-        // rolls `reportedOverageCredits` backwards.
-        if (current.reportedOverageCredits >= reportedOverageCredits) return null
-
-        const next = {
+        if (!current || pendingReportsByKey.get(key)?.toCredits !== toCredits) return
+        pendingReportsByKey.delete(key)
+        periodsByKey.set(key, {
           ...current,
-          reportedOverageCredits,
+          reportedOverageCredits: Math.max(current.reportedOverageCredits, toCredits),
           updatedAt: new Date(),
-        } satisfies BillingUsagePeriod
-
-        periodsByKey.set(key, next)
-        return next
+        })
       }),
     findOptionalCurrent: (organizationId) =>
       Effect.sync(() => {

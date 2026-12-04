@@ -1,58 +1,168 @@
-import type { OrganizationId } from "@domain/shared"
+import { type OrganizationId, SettingsReader } from "@domain/shared"
 import { Effect } from "effect"
-import type { OverageReportFailedError } from "../errors.ts"
+import {
+  BILLING_OVERAGE_RESEND_WINDOW_MS,
+  calculateMaxReportableOverageCreditsForCap,
+  PRO_PLAN_CONFIG,
+} from "../constants.ts"
+import type { BillingUsagePeriod } from "../entities/billing-usage-period.ts"
+import {
+  type BillingPeriodKey,
+  BillingUsagePeriodRepository,
+  type PendingOverageReport,
+} from "../ports/billing-usage-period-repository.ts"
 import { StripeBillingProvider } from "../ports/stripe-billing-provider.ts"
+import { StripeSubscriptionLookup } from "../ports/stripe-subscription-lookup.ts"
 
 export interface ReportBillingOverageInput {
   readonly organizationId: OrganizationId
-  readonly stripeCustomerId: string
-  readonly stripeSubscriptionId: string
   readonly periodStart: Date
   readonly periodEnd: Date
-  readonly overageCreditsToReport: number
-  /** See `RecordOverageMeterEventInput.cumulativeOverageCredits`. */
-  readonly cumulativeOverageCredits: number
+  readonly snapshotOverageCredits: number
 }
 
 export type ReportBillingOverageResult =
-  | { readonly status: "reported" }
+  | { readonly status: "reported"; readonly reportedOverageCredits: number }
   | {
       readonly status: "skipped"
-      readonly reason: "provider-not-configured"
+      readonly reason:
+        | "period-not-found"
+        | "not-pro-plan"
+        | "already-reported"
+        | "subscription-not-found"
+        | "provider-not-configured"
+        | "spending-limit-reached"
+    }
+  | {
+      readonly status: "reconciliation-required"
+      readonly reportedOverageCredits: number
+      readonly pendingFromCredits: number
+      readonly pendingToCredits: number
+      readonly pendingReservedAt: string
     }
 
+const skipped = (reason: Extract<ReportBillingOverageResult, { status: "skipped" }>["reason"]) =>
+  ({ status: "skipped", reason }) satisfies ReportBillingOverageResult
+
+const reported = (period: BillingUsagePeriod) =>
+  ({ status: "reported", reportedOverageCredits: period.reportedOverageCredits }) satisfies ReportBillingOverageResult
+
+const reportableOverageCredits = Effect.fn("billing.reportableOverageCredits")(function* (
+  period: BillingUsagePeriod,
+  snapshotOverageCredits: number,
+) {
+  const settingsReader = yield* SettingsReader
+  const settings = yield* settingsReader.getOrganizationSettings()
+  const spendingLimitCents = settings?.billing?.spendingLimitCents ?? null
+  if (spendingLimitCents === null) return snapshotOverageCredits
+
+  return Math.min(
+    snapshotOverageCredits,
+    calculateMaxReportableOverageCreditsForCap(
+      period.planSlug,
+      period.includedCredits,
+      PRO_PLAN_CONFIG.priceCents,
+      spendingLimitCents,
+    ),
+  )
+})
+
+const sendPendingReport = Effect.fn("billing.sendPendingOverageReport")(function* (
+  periodKey: BillingPeriodKey,
+  period: BillingUsagePeriod,
+  pendingReport: PendingOverageReport,
+) {
+  if (
+    period.reportedOverageCredits !== pendingReport.fromCredits ||
+    Date.now() - pendingReport.reservedAt.getTime() >= BILLING_OVERAGE_RESEND_WINDOW_MS
+  ) {
+    return {
+      status: "reconciliation-required",
+      reportedOverageCredits: period.reportedOverageCredits,
+      pendingFromCredits: pendingReport.fromCredits,
+      pendingToCredits: pendingReport.toCredits,
+      pendingReservedAt: pendingReport.reservedAt.toISOString(),
+    } satisfies ReportBillingOverageResult
+  }
+
+  const provider = yield* StripeBillingProvider
+  yield* provider.recordOverageMeterEvent({
+    ...periodKey,
+    stripeCustomerId: pendingReport.stripeCustomerId,
+    overageCreditsToReport: pendingReport.toCredits - pendingReport.fromCredits,
+    cumulativeOverageCredits: pendingReport.toCredits,
+  })
+  const periods = yield* BillingUsagePeriodRepository
+  yield* periods.acceptOverageReport({ ...periodKey, toCredits: pendingReport.toCredits })
+  return null
+})
+
+const reserveNextReport = Effect.fn("billing.reserveOverageReport")(function* (
+  periodKey: BillingPeriodKey,
+  fromCredits: number,
+  toCredits: number,
+) {
+  const subscriptions = yield* StripeSubscriptionLookup
+  const subscription = yield* subscriptions.findOptionalActiveByOrganizationId(periodKey.organizationId)
+  if (!subscription?.stripeSubscriptionId || !subscription.stripeCustomerId) {
+    return skipped("subscription-not-found")
+  }
+
+  const provider = yield* StripeBillingProvider
+  const priceItem = {
+    organizationId: periodKey.organizationId,
+    stripeSubscriptionId: subscription.stripeSubscriptionId,
+  }
+  if (!(yield* provider.hasOveragePriceItem(priceItem))) {
+    yield* provider.attachOveragePriceItem(priceItem)
+  }
+
+  const periods = yield* BillingUsagePeriodRepository
+  yield* periods.reserveOverageReport({
+    ...periodKey,
+    report: { fromCredits, toCredits, stripeCustomerId: subscription.stripeCustomerId, reservedAt: new Date() },
+  })
+  return null
+})
+
+/** Each interval is persisted before it is sent, so retries and concurrent callers cannot report overlapping ranges. */
 export const reportBillingOverageUseCase = Effect.fn("billing.reportOverage")(function* (
   input: ReportBillingOverageInput,
 ) {
   yield* Effect.annotateCurrentSpan("billing.organizationId", input.organizationId)
 
   const provider = yield* StripeBillingProvider
-  if (!(yield* provider.isConfigured())) {
-    return { status: "skipped", reason: "provider-not-configured" } satisfies ReportBillingOverageResult
-  }
+  if (!(yield* provider.isConfigured())) return skipped("provider-not-configured")
 
-  if (
-    !(yield* provider.hasOveragePriceItem({
-      organizationId: input.organizationId,
-      stripeSubscriptionId: input.stripeSubscriptionId,
-    }))
-  ) {
-    yield* provider.attachOveragePriceItem({
-      organizationId: input.organizationId,
-      stripeSubscriptionId: input.stripeSubscriptionId,
-    })
-  }
-
-  yield* provider.recordOverageMeterEvent({
+  const periods = yield* BillingUsagePeriodRepository
+  const periodKey = {
     organizationId: input.organizationId,
-    stripeCustomerId: input.stripeCustomerId,
     periodStart: input.periodStart,
     periodEnd: input.periodEnd,
-    overageCreditsToReport: input.overageCreditsToReport,
-    cumulativeOverageCredits: input.cumulativeOverageCredits,
-  })
+  }
+  let accepted = false
 
-  return { status: "reported" } satisfies ReportBillingOverageResult
-}) satisfies (
-  input: ReportBillingOverageInput,
-) => Effect.Effect<ReportBillingOverageResult, OverageReportFailedError, StripeBillingProvider>
+  while (true) {
+    const state = yield* periods.findOptionalOverageReportState(periodKey)
+    if (!state) return skipped("period-not-found")
+
+    const { period, pendingReport } = state
+    if (period.planSlug !== PRO_PLAN_CONFIG.slug) return skipped("not-pro-plan")
+
+    if (pendingReport) {
+      const stopped = yield* sendPendingReport(periodKey, period, pendingReport)
+      if (stopped) return stopped
+      accepted = true
+      continue
+    }
+
+    const targetCredits = yield* reportableOverageCredits(period, input.snapshotOverageCredits)
+    if (period.reportedOverageCredits >= targetCredits) {
+      if (accepted) return reported(period)
+      return skipped(input.snapshotOverageCredits > targetCredits ? "spending-limit-reached" : "already-reported")
+    }
+
+    const unavailable = yield* reserveNextReport(periodKey, period.reportedOverageCredits, targetCredits)
+    if (unavailable) return accepted ? reported(period) : unavailable
+  }
+})

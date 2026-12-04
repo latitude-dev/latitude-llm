@@ -56,6 +56,11 @@ export const billingUsagePeriods = latitudeSchema.table(
     consumedCredits: integer("consumed_credits").notNull().default(0),
     overageCredits: integer("overage_credits").notNull().default(0),
     reportedOverageCredits: integer("reported_overage_credits").notNull().default(0),
+    // The four `overage_report_*` columns describe one pending Stripe meter event and are set and cleared together.
+    overageReportFromCredits: integer("overage_report_from_credits"),
+    overageReportToCredits: integer("overage_report_to_credits"),
+    overageReportStripeCustomerId: text("overage_report_stripe_customer_id"),
+    overageReportReservedAt: tzTimestamp("overage_report_reserved_at"),
     overageAmountMills: bigint("overage_amount_mills", { mode: "number" }).notNull().default(0),
     ...timestamps(),
   },

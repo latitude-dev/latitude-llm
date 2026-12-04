@@ -12,11 +12,18 @@ export interface AppendBillingPeriodCreditsInput {
   readonly creditsDelta: number
 }
 
-export interface AdvanceReportedOverageCreditsInput {
+export interface BillingPeriodKey {
   readonly organizationId: OrganizationId
   readonly periodStart: Date
   readonly periodEnd: Date
-  readonly reportedOverageCredits: number
+}
+
+/** An overage interval `(fromCredits, toCredits]` that Stripe may or may not have accepted yet. */
+export interface PendingOverageReport {
+  readonly fromCredits: number
+  readonly toCredits: number
+  readonly stripeCustomerId: string
+  readonly reservedAt: Date
 }
 
 export class BillingUsagePeriodRepository extends Context.Service<
@@ -34,9 +41,27 @@ export class BillingUsagePeriodRepository extends Context.Service<
       periodStart: Date
       periodEnd: Date
     }) => Effect.Effect<BillingUsagePeriod | null, RepositoryError, SqlClient>
-    advanceReportedOverageCredits: (
-      input: AdvanceReportedOverageCreditsInput,
-    ) => Effect.Effect<BillingUsagePeriod | null, RepositoryError, SqlClient>
+    findOptionalOverageReportState: (
+      input: BillingPeriodKey,
+    ) => Effect.Effect<
+      { readonly period: BillingUsagePeriod; readonly pendingReport: PendingOverageReport | null } | null,
+      RepositoryError,
+      SqlClient
+    >
+    /**
+     * Stores `report` only while the period has no pending report and `reportedOverageCredits`
+     * still equals `report.fromCredits`; otherwise does nothing. Must be atomic.
+     */
+    reserveOverageReport: (
+      input: BillingPeriodKey & { readonly report: PendingOverageReport },
+    ) => Effect.Effect<void, RepositoryError, SqlClient>
+    /**
+     * Atomically advances `reportedOverageCredits` to `toCredits` and clears the matching pending
+     * report. Does nothing if that report is no longer pending. Never moves the counter backwards.
+     */
+    acceptOverageReport: (
+      input: BillingPeriodKey & { readonly toCredits: number },
+    ) => Effect.Effect<void, RepositoryError, SqlClient>
     findOptionalCurrent: (
       organizationId: OrganizationId,
     ) => Effect.Effect<BillingUsagePeriod | null, RepositoryError, SqlClient>

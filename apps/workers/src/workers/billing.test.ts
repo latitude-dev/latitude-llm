@@ -1,7 +1,6 @@
 import {
   authorizeBillableAction,
   BillingSpendReservation,
-  BillingUsagePeriodRepository,
   buildBillingIdempotencyKey,
   PLAN_CONFIGS,
   recordBillableActionUseCase,
@@ -730,111 +729,6 @@ describe("billing runtime integration", () => {
     expect(result.allowed).toBe(false)
     expect(updatedPeriod?.consumedCredits).toBe(PLAN_CONFIGS.pro.includedCredits)
     expect(updatedPeriod?.overageCredits).toBe(0)
-  })
-
-  it("advances reported overage credits without overwriting fresher usage totals", async () => {
-    const organizationId = generateId()
-    const periodStart = new Date("2026-08-01T00:00:00.000Z")
-    const periodEnd = new Date("2026-09-01T00:00:00.000Z")
-
-    await pg.db.insert(billingUsagePeriods).values({
-      id: generateId(),
-      organizationId,
-      planSlug: "pro",
-      periodStart,
-      periodEnd,
-      includedCredits: 0,
-      consumedCredits: 3,
-      overageCredits: 3,
-      reportedOverageCredits: 0,
-      overageAmountMills: 0,
-      updatedAt: new Date("2026-08-15T12:00:00.000Z"),
-    })
-
-    await Effect.runPromise(
-      Effect.gen(function* () {
-        const periodRepo = yield* BillingUsagePeriodRepository
-
-        yield* periodRepo.appendCreditsForBillingPeriod({
-          organizationId: OrganizationId(organizationId),
-          periodStart,
-          periodEnd,
-          planSlug: "pro",
-          persistedIncludedCredits: 0,
-          creditsDelta: 2,
-        })
-
-        yield* periodRepo.advanceReportedOverageCredits({
-          organizationId: OrganizationId(organizationId),
-          periodStart,
-          periodEnd,
-          reportedOverageCredits: 3,
-        })
-      }).pipe(
-        withPostgres(BillingUsagePeriodRepositoryLive, pg.appPostgresClient, OrganizationId(organizationId)),
-        withTracing,
-      ),
-    )
-
-    const [period] = await pg.db
-      .select()
-      .from(billingUsagePeriods)
-      .where(eq(billingUsagePeriods.organizationId, organizationId))
-
-    expect(period?.consumedCredits).toBe(5)
-    expect(period?.overageCredits).toBe(5)
-    expect(period?.reportedOverageCredits).toBe(3)
-  })
-
-  it("does not roll back reportedOverageCredits when an out-of-order advance arrives", async () => {
-    // Regression: the overage worker reports cumulative ranges to Stripe and then
-    // calls `advanceReportedOverageCredits` to checkpoint how much has been
-    // reported. If a slow attempt lands after a faster one (e.g. a retried job
-    // running alongside a newer job), a blind UPDATE used to overwrite the
-    // higher value and cause the next cycle to re-report credits that Stripe
-    // had already accepted — overcharging the customer. The CAS now refuses
-    // backward advances.
-    const organizationId = generateId()
-    const periodStart = new Date("2026-10-01T00:00:00.000Z")
-    const periodEnd = new Date("2026-11-01T00:00:00.000Z")
-
-    await pg.db.insert(billingUsagePeriods).values({
-      id: generateId(),
-      organizationId,
-      planSlug: "pro",
-      periodStart,
-      periodEnd,
-      includedCredits: 0,
-      consumedCredits: 100,
-      overageCredits: 100,
-      reportedOverageCredits: 100,
-      overageAmountMills: 0,
-      updatedAt: new Date("2026-10-15T12:00:00.000Z"),
-    })
-
-    const result = await Effect.runPromise(
-      Effect.gen(function* () {
-        const periodRepo = yield* BillingUsagePeriodRepository
-        return yield* periodRepo.advanceReportedOverageCredits({
-          organizationId: OrganizationId(organizationId),
-          periodStart,
-          periodEnd,
-          reportedOverageCredits: 50,
-        })
-      }).pipe(
-        withPostgres(BillingUsagePeriodRepositoryLive, pg.appPostgresClient, OrganizationId(organizationId)),
-        withTracing,
-      ),
-    )
-
-    expect(result).toBeNull()
-
-    const [period] = await pg.db
-      .select()
-      .from(billingUsagePeriods)
-      .where(eq(billingUsagePeriods.organizationId, organizationId))
-
-    expect(period?.reportedOverageCredits).toBe(100)
   })
 
   describe("Pro spending cap concurrency", () => {

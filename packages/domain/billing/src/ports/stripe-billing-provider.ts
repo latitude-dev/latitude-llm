@@ -19,18 +19,9 @@ export interface RecordOverageMeterEventInput {
   readonly stripeCustomerId: string
   readonly periodStart: Date
   readonly periodEnd: Date
-  /**
-   * Incremental credits to add to the Stripe meter for this call. Sent as the
-   * meter event's `value`. Always equals `cumulativeOverageCredits - reportedOverageCredits`
-   * at the time the worker decides to report.
-   */
+  /** Incremental credits to add to the Stripe meter, sent as the meter event's `value`. */
   readonly overageCreditsToReport: number
-  /**
-   * Cumulative `overageCredits` observed when the report was enqueued. Embedded
-   * in the meter event identifier so that retries with this same snapshot
-   * deduplicate at Stripe — even if `reportedOverageCredits` has not been
-   * advanced yet on the Latitude side.
-   */
+  /** Upper bound of the reported interval. Embedded in the meter event identifier. */
   readonly cumulativeOverageCredits: number
 }
 
@@ -48,6 +39,7 @@ export class StripeBillingProvider extends Context.Service<
 
     attachOveragePriceItem: (input: CheckOverageItemInput) => Effect.Effect<void, OverageReportFailedError>
 
+    /** Succeeds when Stripe already holds an event with the same identifier. */
     recordOverageMeterEvent: (input: RecordOverageMeterEventInput) => Effect.Effect<void, OverageReportFailedError>
   }
 >()("@domain/billing/StripeBillingProvider") {}

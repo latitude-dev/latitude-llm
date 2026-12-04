@@ -255,11 +255,32 @@ Overage flow:
 3. recording usage writes the `BillingUsagePeriodUpdated` outbox event with the latest `overage_credits` and `reported_overage_credits`
 4. the domain-events worker publishes `billing-overage:reportOverage` only when the effective source is `subscription` and unreported overage still exists; this job is latest-throttled so hot ingestion replaces the pending snapshot without extending the reporting window
 5. `apps/workers/src/workers/billing-overage.ts` starts `billingOverageWorkflow` with the captured snapshot
-6. `apps/workflows/src/activities/billing-overage-activities.ts` reports only the unreported delta to Stripe and then advances `reported_overage_credits`
+6. `apps/workflows/src/activities/billing-overage-activities.ts` runs `reportBillingOverageUseCase`, which reserves the unreported interval, sends it to Stripe, and then advances `reported_overage_credits`
 
 The Stripe adapter uses the configured Pro overage price and Stripe billing meter event name. If the overage price item is not already attached to the subscription, the adapter adds it before reporting usage.
 
 If a Pro spend cap is configured, overage reporting is clamped before Stripe sees it. The workflow computes the maximum overage credits that can be reported while keeping `base subscription + metered overage <= spendingLimitCents`, then reports at most that cumulative overage amount. If trace ingestion slightly overshoots because the request-boundary check is intentionally coarse, Latitude eats that small excess; Stripe is not sent meter events that would make the customer pay above the configured spending limit. Expensive billable AI actions still use `authorizeBillableAction` and Redis reservation to block before execution.
+
+### Pending reports
+
+Stripe and Postgres cannot commit together, and a sum meter bills overlapping ranges twice. Each period therefore holds at most one pending report in the `overage_report_*` columns of `billing_usage_periods`: the interval `(from, to]`, the Stripe customer, and the reservation time.
+
+- The report is reserved in a single conditional update before the meter event is sent. No database lock is held during Stripe calls.
+- Every attempt and every concurrent workflow sends the pending report unchanged: same identifier, value, and customer. The event timestamp stays the send time, so a late acceptance is still invoiced. Later usage or a changed spending cap only affects the next interval.
+- A Stripe refusal for a duplicate identifier counts as accepted.
+- Acceptance advances `reported_overage_credits` and clears the pending report in one update.
+- The workflow retries for up to `24` hours. A report still pending `23` hours after reservation is never resent, because Stripe no longer guarantees deduplication. The period stops reporting and each later run logs `pending report needs reconciliation against Stripe`.
+
+To find stopped periods:
+
+```sql
+SELECT organization_id, period_start, period_end, reported_overage_credits,
+       overage_report_from_credits, overage_report_to_credits, overage_report_stripe_customer_id, overage_report_reserved_at
+FROM latitude.billing_usage_periods
+WHERE overage_report_reserved_at < now() - interval '23 hours';
+```
+
+To reconcile one, establish from Stripe whether the meter event `{organizationId}:{periodStart}:{periodEnd}:{to}` was accepted. In a single update, clear the four `overage_report_*` columns and, only if it was accepted, set `reported_overage_credits` to `to`. The next usage in the period reports the remainder. If the period receives no more usage, report the remainder manually.
 
 ## Retention Entitlements
 

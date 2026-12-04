@@ -12,8 +12,10 @@ export type BillingOverageWorkflowResult = Awaited<ReturnType<typeof activities.
 
 const { reportBillingOverage } = proxyActivities<typeof activities>({
   startToCloseTimeout: "2 minutes",
+  scheduleToCloseTimeout: "24 hours",
   retry: {
-    maximumAttempts: 1,
+    initialInterval: "10 seconds",
+    maximumInterval: "1 hour",
   },
 })
 
