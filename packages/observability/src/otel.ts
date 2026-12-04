@@ -73,6 +73,7 @@ export const startTracing = async ({
 
   const sdk = new NodeSDK({
     spanProcessors,
+    metricReaders: [],
     instrumentations: [getNodeAutoInstrumentations()],
   })
 
