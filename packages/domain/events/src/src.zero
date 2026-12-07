@@ -3,16 +3,17 @@ packages/domain/events/src in latitude-dev/latitude-llm
 What must hold:
 
 1. Every delivery of the same outbox row carries the same event id and the same occurrence time, so effects
-   keyed on the event (such as analytics tracking) are recorded exactly once per row.
-2. No outbox row is handed to the queue more than once, even when marking it published or committing fails
-   after its publish succeeded.
+   keyed on the event (such as analytics tracking) can recognize a repeat delivery.
+2. Outbox rows are handed to the queue at least once: when marking a row published or committing fails after
+   its publish succeeded, a later poll hands it over again with the same event id.
 3. Each outbox row keeps one event id for its whole life, and every delivery of that row carries that same id.
 4. The occurrence time in a delivered event is the time the event happened, as stored on its outbox row, not
    the time it was published.
 5. A delivered event can be read back with the same id, name, organization, payload and occurrence time it was
    sent with.
-6. Only allowlisted events are sent to analytics, each at most once per outbox row even when the row is
-   delivered twice, and a failed analytics publish never causes the event's main follow-ups to run again.
+6. Only allowlisted events are sent to analytics, a repeat delivery of a row queues no second analytics job
+   while the first is still stored, and a failed analytics publish never causes the event's main follow-ups to
+   run again.
 
 What we assume:
 

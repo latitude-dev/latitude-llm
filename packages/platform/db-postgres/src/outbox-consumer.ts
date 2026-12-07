@@ -94,8 +94,7 @@ const pollEffect = <TPublishError>(
   config: PollingOutboxConsumerConfig,
   publisher: EventsPublisher<TPublishError>,
 ): Effect.Effect<number, unknown, never> =>
-  // acquire is uninterruptible so a connect still pending at stop() is released; ROLLBACK runs on any
-  // non-success exit, including interruption, before the client goes back to the pool.
+  // stop() interrupts this, so connect must be uninterruptible and ROLLBACK in onExit (tapError skips interruption).
   Effect.acquireUseRelease(
     Effect.tryPromise(() => config.pool.connect()),
     (client) =>

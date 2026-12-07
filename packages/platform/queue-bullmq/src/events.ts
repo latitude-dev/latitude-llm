@@ -35,8 +35,7 @@ export const createEventsPublisher = (queuePublisher: QueuePublisherShape): Even
         event,
         occurredAt: (meta?.occurredAt ?? new Date()).toISOString(),
       },
-      // The outbox row is marked published once this job is queued, so a transient
-      // follow-up publish failure must be retried here or the event is lost.
+      // The outbox marks the row published once this job is queued, so without retries one failure loses the event.
       { attempts: 10, backoff: { type: "exponential", delayMs: 1_000 } },
     ),
 })

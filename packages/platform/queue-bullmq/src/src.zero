@@ -2,8 +2,9 @@ packages/platform/queue-bullmq/src in latitude-dev/latitude-llm
 
 What must hold:
 
-1. After an outbox row is marked published, its follow-up jobs are eventually all queued: a failed follow-up
-   publish causes the dispatch to be retried, and the event is never dropped after a single failed attempt.
+1. After an outbox row is marked published, a failed follow-up publish causes the dispatch to be retried with
+   backoff, up to 10 attempts in total, so the event is never dropped after a single failed attempt. If every
+   attempt fails, the dispatch job is left failed and is not retried again on its own.
 2. Each billing limit an organization crosses in a billing period triggers exactly one limit-notification
    request per limit kind, and none is requested when no limit was crossed.
 
