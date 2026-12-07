@@ -879,6 +879,21 @@ describe("compaction", () => {
 })
 
 describe("cron", () => {
+  it("exports only the scheduled agent run after a cron trigger script calls a tool", () => {
+    const h = harness()
+    const trigger = { runId: "cron-trigger:daily:t1", sessionKey: "agent:main:cron:daily:trigger" }
+    h.builder.onBeforeToolCall({ toolName: "sessions_list", params: {} }, trigger)
+
+    h.clock.now += 3 * 60 * 60 * 1000
+    const scheduled = ctx({ trigger: "cron", sessionKey: "agent:main:cron:daily:run:r1" })
+    h.builder.onLlmInput(llmInput(), scheduled)
+    h.builder.onLlmOutput(llmOutput(), scheduled)
+    h.builder.onAgentEnd(agentEnd(), scheduled)
+
+    expect(h.emitted.map((result) => root(result).attrs["openclaw.run.id"])).toEqual([scheduled.runId])
+    expect(h.builder.inflightCount()).toBe(0)
+  })
+
   it("derives the job from an isolated cron session key", () => {
     const h = harness()
     const c = ctx({ trigger: "cron", senderId: undefined, sessionKey: "agent:main:cron:octopus-fact:run:r1" })
