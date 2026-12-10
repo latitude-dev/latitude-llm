@@ -28,6 +28,24 @@ Latitude production runs in AWS `eu-central-1` with public HTTPS ingress, privat
 - Application containers write warn/error stdout to CloudWatch; Datadog sidecars collect APM traces and metrics. The Datadog agent itself does not ship logs to CloudWatch.
 - Outbound third-party integrations use TLS to approved SaaS services such as ClickHouse Cloud, Temporal Cloud, Datadog, Stripe, Mailgun, OAuth providers, Cloudflare Turnstile, PostHog, Loops, Intercom, and Voyage AI.
 
+## ClickHouse PrivateLink
+
+Set both Pulumi values `clickhousePrivateLinkServiceName` and `clickhousePrivateLinkHostname` from the target ClickHouse service's private endpoint settings. Do not infer them from another cluster or an unidentified VPC endpoint.
+
+When both values are set, Pulumi creates an interface endpoint in the application VPC's private subnets. A dedicated security group allows TLS ports `8443` (HTTP) and `9440` (native migrations) from the ECS and bastion security groups. A private Route 53 zone for the exact private hostname has A records with a 60-second TTL. Pulumi reads the addresses from the endpoint's network interfaces, so an endpoint replacement updates DNS. Public DNS is unchanged. If neither value is set, no ClickHouse endpoint is created.
+
+Apply the network resources before changing application connection URLs:
+
+1. Preview the production stack. Check the endpoint service, VPC, subnets, security group, and DNS changes.
+2. Apply the reviewed network resources. Read `outputs.clickhousePrivateLinkEndpointId` and add that ID to the target service's PrivateLink allow list in ClickHouse Cloud.
+3. From the v2 VPC, verify that the private hostname resolves to the endpoint's private IP addresses. Verify TLS and an authenticated `SELECT 1` on port `8443`, and verify native TLS on port `9440`.
+4. Update the AWS Secrets Manager values `latitude-production-clickhouse-url` and `latitude-production-clickhouse-migration-url`. Replace only their hostname with the verified private hostname. Preserve credentials, schemes, ports, database, and query parameters. These secret values are managed outside Pulumi; changing a local environment variable does not replace an existing value.
+5. Replace ECS tasks in each service that uses the application URL, one service at a time. Confirm service health and successful ClickHouse requests. New tasks load the updated secret; existing tasks retain the old value.
+
+Keep the previous secret versions for rollback. If verification fails after the switch, restore the previous URL versions and replace the affected tasks. Keep public access and the v1 endpoints unchanged until the private path is verified. An endpoint in the v1 VPC alone does not provide PrivateLink access from v2.
+
+See the [ClickHouse AWS PrivateLink guide](https://clickhouse.com/docs/manage/security/aws-privatelink) for the provider settings and allow-list requirements.
+
 ## Security boundaries represented
 
 - **Internet boundary:** only the ALB is public-facing.

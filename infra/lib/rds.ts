@@ -100,7 +100,7 @@ function createAuroraServerless(
   username: string,
   databaseName: string,
 ): RdsOutput {
-  const auroraPostgresVersion = "16.11"
+  const auroraPostgresVersion = "16.13"
   const isProduction = config.name === "production"
 
   const parameterGroup = new aws.rds.ParameterGroup(`${name}-rds-params`, {
