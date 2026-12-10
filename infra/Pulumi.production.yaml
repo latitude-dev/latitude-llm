@@ -9,6 +9,8 @@ config:
   latitude-infra:datadogSlackAlertHandle: "@slack-alerts"
   latitude-infra:enableDatadogSynthetics: "true"
   latitude-infra:enableJevFlaggerPreclassifier: "true"
+  latitude-infra:clickhousePrivateLinkServiceName: com.amazonaws.vpce.eu-central-1.vpce-svc-096888f5cd1b9a888
+  latitude-infra:clickhousePrivateLinkHostname: yam6tcwlsa.eu-central-1.vpce.aws.clickhouse.cloud
   # Uncomment during planned maintenance to redirect all public service hostnames to https://status.latitude.so/.
   # latitude-infra:enableWebMaintenanceRedirect: "true"
   # Pinned to avoid automatic bastion replacement when AWS publishes newer AL2023 AMIs.

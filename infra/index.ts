@@ -2,6 +2,7 @@ import * as pulumi from "@pulumi/pulumi"
 import { defaults, type EnvironmentConfig, productionConfig, stagingConfig } from "./config.ts"
 import { createAlb } from "./lib/alb.ts"
 import { createBastion } from "./lib/bastion.ts"
+import { createClickhousePrivateLink } from "./lib/clickhouse-privatelink.ts"
 import { createDatadogSynthetics } from "./lib/datadog-synthetics.ts"
 import {
   createCertificate,
@@ -48,6 +49,17 @@ const temporalTaskQueue = config.get("temporalTaskQueue") ?? "latitude-workflows
 
 const hexSshPublicKey = config.getSecret("hexSshPublicKey")
 const hexEgressCidrs = config.getObject<string[]>("hexEgressCidrs")
+const clickhousePrivateLinkServiceName = config.get("clickhousePrivateLinkServiceName")
+const clickhousePrivateLinkHostname = config.get("clickhousePrivateLinkHostname")
+
+if (Boolean(clickhousePrivateLinkServiceName) !== Boolean(clickhousePrivateLinkHostname)) {
+  throw new Error("Set both clickhousePrivateLinkServiceName and clickhousePrivateLinkHostname")
+}
+
+const clickhousePrivateLinkConfig =
+  clickhousePrivateLinkServiceName && clickhousePrivateLinkHostname
+    ? { serviceName: clickhousePrivateLinkServiceName, hostname: clickhousePrivateLinkHostname }
+    : undefined
 
 const name = `latitude-${environment}`
 
@@ -61,6 +73,17 @@ function createApplicationEnvironment() {
   const vpc = createVpc(name, envConfig)
 
   const securityGroups = createSecurityGroups(name, envConfig, vpc.vpc)
+
+  const clickhousePrivateLink = clickhousePrivateLinkConfig
+    ? createClickhousePrivateLink({
+        name,
+        config: envConfig,
+        connection: clickhousePrivateLinkConfig,
+        vpc: vpc.vpc,
+        privateSubnets: vpc.privateSubnets,
+        clientSecurityGroups: [securityGroups.ecs, securityGroups.bastion],
+      })
+    : undefined
 
   createVpcEndpoints(
     name,
@@ -163,6 +186,12 @@ function createApplicationEnvironment() {
     vpcId: vpc.vpc.id,
     publicSubnetIds: vpc.publicSubnets.map((s) => s.id),
     privateSubnetIds: vpc.privateSubnets.map((s) => s.id),
+    ...(clickhousePrivateLink
+      ? {
+          clickhousePrivateLinkEndpointId: clickhousePrivateLink.endpoint.id,
+          clickhousePrivateLinkHostname: clickhousePrivateLink.hostname,
+        }
+      : {}),
 
     albDnsName: alb.alb.dnsName,
     albZoneId: alb.alb.zoneId,
