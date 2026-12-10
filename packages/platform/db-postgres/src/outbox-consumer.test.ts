@@ -124,6 +124,29 @@ describe("createPollingOutboxConsumer", () => {
     expect(client.release.mock.calls.length).toBeGreaterThanOrEqual(2)
   })
 
+  it("rolls back the open transaction before releasing the client when stopped mid-batch", async () => {
+    const { pool, client, queries } = makeFakePool({
+      clientOptions: { rowBatches: [[makeOutboxRow("evt-1")]] },
+    })
+    let publishCalls = 0
+    const publisher = {
+      publish: (_event: DomainEvent) =>
+        Effect.suspend(() => {
+          publishCalls += 1
+          return Effect.never
+        }),
+    }
+
+    const consumer = await startConsumer(pool, publisher)
+    await vi.waitFor(() => expect(publishCalls).toBe(1))
+    await Effect.runPromise(consumer.stop())
+
+    expect(queries).toContain("ROLLBACK")
+    expect(queries).not.toContain("COMMIT")
+    expect(client.release).toHaveBeenCalledTimes(1)
+    expect(client.query.mock.invocationCallOrder.at(-1)).toBeLessThan(client.release.mock.invocationCallOrder[0] ?? 0)
+  })
+
   it("marks published events and stops polling cleanly on stop()", async () => {
     const { pool, queries } = makeFakePool({
       clientOptions: { rowBatches: [[makeOutboxRow("evt-1"), makeOutboxRow("evt-2")]] },

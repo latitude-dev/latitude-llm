@@ -19,5 +19,8 @@ export interface EventEnvelope<TEvent extends DomainEvent = DomainEvent> {
 }
 
 export interface EventsPublisher<TError = unknown> {
-  publish(envelope: DomainEvent): Effect.Effect<void, TError, never>
+  publish(
+    envelope: DomainEvent,
+    meta?: { readonly id?: string; readonly occurredAt?: Date },
+  ): Effect.Effect<void, TError, never>
 }
