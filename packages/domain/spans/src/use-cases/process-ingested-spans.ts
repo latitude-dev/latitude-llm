@@ -335,13 +335,16 @@ export const processIngestedSpansUseCase =
         organizationId: input.organizationId,
         spans: persistedSpans,
       })
-      const existingKeys = new Set(
+      const seenIdentities = new Set(
         existing.map((span) => `${span.projectId as string}:${span.traceId as string}:${span.spanId as string}`),
       )
       // ReplacingMergeTree collapses duplicate spans; traces_mv/sessions_mv add per insert.
-      const newSpans = persistedSpans.filter(
-        (span) => !existingKeys.has(`${span.projectId as string}:${span.traceId as string}:${span.spanId as string}`),
-      )
+      const newSpans = persistedSpans.filter((span) => {
+        const identity = `${span.projectId as string}:${span.traceId as string}:${span.spanId as string}`
+        if (seenIdentities.has(identity)) return false
+        seenIdentities.add(identity)
+        return true
+      })
       if (newSpans.length > 0) {
         yield* repo.insert(newSpans)
         yield* reportUnpricedSpans(unpricedSpanGroups, input.organizationId, onUnpricedSpans)
