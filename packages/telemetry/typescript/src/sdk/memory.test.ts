@@ -170,6 +170,26 @@ describe("createMemoryTelemetry", () => {
     await latitude.shutdown()
   })
 
+  it("records a zero count when a search returns no records", async () => {
+    const { exporter, latitude } = newLatitude()
+    const memory = createMemoryTelemetry({ latitude, storeId: "prefs", captureContent: true })
+    const hits: [] = []
+
+    const result = await memory.search({
+      query: "preferences",
+      execute: async () => hits,
+      recordsFromResult: (records) => records,
+    })
+    expect(result).toBe(hits)
+    await latitude.flush()
+
+    const span = exporter.getFinishedSpans().find((s) => s.name === "search_memory")
+    expect(span ? attr(span, "gen_ai.memory.record.count") : undefined).toBe(0)
+    expect(span ? attr(span, "gen_ai.memory.records") : undefined).toBeUndefined()
+
+    await latitude.shutdown()
+  })
+
   it("treats a delete without recordId as a whole-store wipe", async () => {
     const { exporter, latitude } = newLatitude()
     const memory = createMemoryTelemetry({ latitude })

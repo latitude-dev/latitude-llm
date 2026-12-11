@@ -171,19 +171,18 @@ export function createMemoryTelemetry(options: MemoryTelemetryOptions): MemoryTe
         const result = await execute()
         if (params.recordsFromResult) {
           const derived = params.recordsFromResult(result)
-          if (derived.length > 0) {
-            span.setAttributes(
-              buildAttributes({
-                operation: params.operation,
-                storeId,
-                count: params.count ?? derived.length,
-                query: params.query,
-                records: derived,
-                captureContent,
-                context,
-              }),
-            )
-          }
+          const recordCount = derived.length || params.records?.length || 0
+          span.setAttributes(
+            buildAttributes({
+              operation: params.operation,
+              storeId,
+              count: params.count ?? recordCount,
+              query: params.query,
+              records: derived,
+              captureContent,
+              context,
+            }),
+          )
         }
         return result
       } catch (error) {
