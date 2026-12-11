@@ -4,6 +4,7 @@ import json
 from typing import Any
 
 import pytest
+from opentelemetry import trace
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import StatusCode
@@ -167,6 +168,27 @@ class TestMemoryTelemetry:
         assert "gen_ai.memory.records" not in attrs
 
         lat.shutdown()
+
+    def test_search_closes_span_when_sync_result_mapping_raises(self):
+        exporter, lat = _new_latitude()
+        memory = create_memory_telemetry(lat, store_id="prefs")
+
+        def map_records(result: object):
+            raise ValueError("could not map search result")
+
+        try:
+            with lat.get_tracer("test").start_as_current_span("parent") as parent:
+                with pytest.raises(ValueError, match="could not map search result"):
+                    memory.search(query="preferences", execute=lambda: {}, records_from_result=map_records)
+
+                assert trace.get_current_span() is parent
+
+            span = _span(exporter, "search_memory")
+            assert span is not None
+            assert span.status.status_code == StatusCode.ERROR
+            assert any(event.name == "exception" for event in span.events)
+        finally:
+            lat.shutdown()
 
     def test_search_sends_query_and_records_when_capture_on(self):
         exporter, lat = _new_latitude()
