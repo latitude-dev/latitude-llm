@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest"
 import type { Config } from "./config.ts"
-import registerLatitudePlugin, { type OpenClawPluginApiLike } from "./plugin.ts"
+import registerLatitudePlugin, { type AgentEventLike, type OpenClawPluginApiLike } from "./plugin.ts"
 import type { BuildResult } from "./span-builder.ts"
 import type { OtlpExportRequest } from "./types.ts"
 
@@ -214,6 +214,69 @@ describe("registerLatitudePlugin", () => {
     }
     const chat = spans.find((s) => s.name === "llm_request")
     expect(chat?.attributes.find((a) => a.key === "gen_ai.usage.input_tokens")?.value.intValue).toBe("1")
+  })
+
+  it.each(["model hooks", "aggregate usage", "no usage"])("exports a workshop review with %s", (scenario) => {
+    const modelHooks = scenario === "model hooks"
+    const withUsage = scenario !== "no usage"
+    const { api, fire } = makeApi()
+    let lifecycleListener: ((event: AgentEventLike) => void) | undefined
+    api.runtime = { events: { onAgentEvent: (listener) => (lifecycleListener = listener) } }
+    const enqueue = vi.fn<(payload: OtlpExportRequest) => void>()
+    let now = 1000
+    registerLatitudePlugin(api, {
+      config: config({ memory: false }),
+      transport: { enqueue, flush: async () => {} },
+      now: () => now,
+    })
+    const runId = "skill-workshop-review:7ac445d9-288a-492c-bf44-5392bb232f07"
+    const sessionKey = "agent:main:internal-session-effects:skill-workshop-review_7ac445d9"
+    const review = { runId, sessionKey, sessionId: "internal-session-effects-skill-workshop-review_7ac445d9" }
+    const call = { runId, callId: "review", provider: "openai", model: "m" }
+    lifecycleListener?.({ runId, sessionKey, stream: "lifecycle", data: { phase: "start", startedAt: now } })
+    if (modelHooks) fire("model_call_started", call, review)
+    now += 5000
+    if (modelHooks) fire("model_call_ended", { ...call, outcome: "completed" }, review)
+    fire(
+      "llm_output",
+      {
+        ...call,
+        sessionId: review.sessionId,
+        assistantTexts: [],
+        ...(withUsage ? { usage: { input: 100, output: 10, total: 110 } } : {}),
+      },
+      review,
+    )
+    lifecycleListener?.({ runId, sessionKey, stream: "lifecycle", data: { phase: "end", endedAt: now } })
+
+    expect(enqueue).toHaveBeenCalledOnce()
+    const spans = enqueue.mock.calls[0]?.[0].resourceSpans[0]?.scopeSpans[0]?.spans
+    const interaction = spans?.find((span) => span.name === "interaction")
+    expect(interaction).toMatchObject({
+      status: { code: 1 },
+      endTimeUnixNano: "6000000000",
+    })
+    const calls = spans?.filter((span) => span.name === "llm_request")
+    expect(calls).toHaveLength(withUsage ? 1 : 0)
+    if (withUsage) {
+      const model = calls?.[0]
+      expect(model).toMatchObject({
+        parentSpanId: interaction?.spanId,
+        startTimeUnixNano: "1000000000",
+        endTimeUnixNano: "6000000000",
+      })
+      expect(model?.attributes).toEqual(
+        expect.arrayContaining([
+          { key: "gen_ai.provider.name", value: { stringValue: "openai" } },
+          { key: "gen_ai.request.model", value: { stringValue: "m" } },
+          { key: "gen_ai.usage.total_tokens", value: { intValue: "110" } },
+          { key: "openclaw.usage.scope", value: { stringValue: "attempt" } },
+        ]),
+      )
+      if (!modelHooks) {
+        expect(model?.attributes).toContainEqual({ key: "openclaw.call.source", value: { stringValue: "aggregate" } })
+      }
+    }
   })
 
   it("flushes the transport on gateway_stop", async () => {

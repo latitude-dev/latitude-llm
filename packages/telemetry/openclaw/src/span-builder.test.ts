@@ -137,6 +137,75 @@ function root(result: BuildResult): SpanRecord {
 }
 
 describe("run lifecycle", () => {
+  it("closes a detached skill workshop review on its lifecycle end and keeps late usage", () => {
+    const h = harness()
+    const runId = "skill-workshop-review:7ac445d9-288a-492c-bf44-5392bb232f07"
+    const sessionKey = "agent:main:internal-session-effects:skill-workshop-review_7ac445d9"
+    const review = ctx({ runId, sessionKey })
+    const startedAt = h.clock.now
+    h.builder.onAgentEvent({ runId, sessionKey, stream: "lifecycle", data: { phase: "start", startedAt } })
+    h.builder.onModelCallStarted(modelStart({ runId }), review)
+    h.clock.now += 10_000
+    h.builder.onModelCallEnded(modelEnd({ runId }), review)
+    const endedAt = h.clock.now
+    h.builder.onAgentEvent({ runId, sessionKey, stream: "lifecycle", data: { phase: "finishing", endedAt } })
+    h.fireTimers()
+    expect(h.emitted).toHaveLength(0)
+
+    h.builder.onAgentEvent({ runId, sessionKey, stream: "lifecycle", data: { phase: "end", endedAt } })
+    expect(h.emitted).toHaveLength(0)
+
+    h.clock.now += 100
+    h.builder.onLlmOutput(llmOutput({ runId }), review)
+    h.fireTimers()
+
+    expect(h.emitted).toHaveLength(1)
+    expect(h.builder.inflightCount()).toBe(0)
+    const result = h.emitted[0] as BuildResult
+    expect(root(result)).toMatchObject({ outcome: "ok", startMs: startedAt, endMs: endedAt })
+    expect(root(result).attrs["openclaw.outcome"]).toBe("completed")
+    expect(byName(result, "llm_request")[0]?.attrs["gen_ai.usage.total_tokens"]).toBe(16)
+  })
+
+  it.each([
+    { phase: "error", error: "review blocked" },
+    { phase: "end", aborted: true },
+  ])("marks a detached review as failed on $phase with error or abort", (terminal) => {
+    const h = harness()
+    const runId = "skill-workshop-review:7ac445d9-288a-492c-bf44-5392bb232f07"
+    h.builder.onModelCallStarted(modelStart({ runId }), ctx({ runId }))
+    h.clock.now += 100
+    const endedAt = h.clock.now
+    h.builder.onAgentEvent({ runId, stream: "lifecycle", data: { ...terminal, endedAt } })
+    h.clock.now += 50
+    const lateToolStartedAt = h.clock.now
+    h.builder.onBeforeToolCall({ runId, toolName: "skill_workshop", params: {} }, ctx({ runId }))
+    h.clock.now += 1_500
+    h.fireTimers()
+
+    expect(h.emitted).toHaveLength(1)
+    const result = h.emitted[0] as BuildResult
+    const interaction = root(result)
+    expect(interaction.outcome).toBe("error")
+    expect(interaction.endMs).toBe(endedAt)
+    expect(interaction.attrs["error.type"]).toBe("run_error")
+    expect(interaction.attrs["openclaw.run.success"]).toBe(false)
+    expect(byName(result, "llm_request")[0]?.endMs).toBe(endedAt)
+    expect(byName(result, "tool_call:skill_workshop")[0]?.endMs).toBe(lateToolStartedAt)
+  })
+
+  it("waits for agent_end on ordinary runs even after a lifecycle end", () => {
+    const h = harness()
+    h.builder.onLlmInput(llmInput(), ctx())
+    h.builder.onLlmOutput(llmOutput(), ctx())
+    h.builder.onAgentEvent({ runId: "run-1", stream: "lifecycle", data: { phase: "end" } })
+    h.fireTimers()
+    expect(h.emitted).toHaveLength(0)
+
+    h.builder.onAgentEnd(agentEnd(), ctx())
+    expect(h.emitted).toHaveLength(1)
+  })
+
   it("opens the root lazily on llm_input and ships after agent_end + llm_output", () => {
     const h = harness()
     h.builder.onLlmInput(llmInput(), ctx())

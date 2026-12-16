@@ -145,6 +145,8 @@ interface RunState {
   aggregateUsage: AttrInput
   output:
     | {
+        provider: string
+        model: string
         resolvedRef?: string | undefined
         harnessId?: string | undefined
         reasoningEffort?: string | undefined
@@ -152,6 +154,7 @@ interface RunState {
       }
     | undefined
   endEvent: OpenClawAgentEndEvent | undefined
+  workshopEndedAt?: number
   outputSeen: boolean
   finalized: boolean
   cancelGrace: (() => void) | undefined
@@ -285,6 +288,8 @@ export class SpanBuilder {
     run.outputSeen = true
     run.aggregateUsage = usageAttrsFromAggregate(evt.usage)
     run.output = {
+      provider: evt.provider,
+      model: evt.model,
       resolvedRef: evt.resolvedRef,
       harnessId: evt.harnessId,
       reasoningEffort: evt.reasoningEffort,
@@ -635,7 +640,10 @@ export class SpanBuilder {
   }): void {
     if (!evt.runId || !evt.stream) return
     if (evt.stream === "lifecycle") {
-      if (evt.data?.phase !== "start") return
+      if (evt.data?.phase !== "start") {
+        this.onWorkshopEnd(evt.runId, evt.data, evt.ts)
+        return
+      }
       const startedAt = typeof evt.data.startedAt === "number" ? evt.data.startedAt : evt.ts
       const run = this.ensureRun(evt.runId, {
         runId: evt.runId,
@@ -763,6 +771,25 @@ export class SpanBuilder {
   }
 
   // ─── Internals ────────────────────────────────────────────────────────────
+
+  private onWorkshopEnd(runId: string, data: Record<string, unknown> | undefined, ts: number | undefined): void {
+    // Detached skill workshop reviews bypass agent_end by design.
+    if (!runId.startsWith("skill-workshop-review:") || (data?.phase !== "end" && data?.phase !== "error")) return
+    const run = this.runs.get(runId)
+    if (!run || run.endEvent) return
+    const { phase, aborted, error, endedAt } = data
+    const terminalAt = typeof endedAt === "number" && Number.isFinite(endedAt) ? endedAt : (ts ?? this.now())
+    run.workshopEndedAt = Math.max(run.startedAt, terminalAt)
+    this.onAgentEnd(
+      {
+        messages: [],
+        success: phase === "end" && aborted !== true,
+        durationMs: run.workshopEndedAt - run.startedAt,
+        ...(typeof error === "string" ? { error } : {}),
+      },
+      { runId },
+    )
+  }
 
   private ensureRun(runId: string, ctx: OpenClawAgentContext): RunState | undefined {
     const existing = this.runs.get(runId)
@@ -986,8 +1013,7 @@ export class SpanBuilder {
     this.applyLink(run)
 
     const evt = run.endEvent
-    const now = this.now()
-    const endMs = now
+    const endMs = run.workshopEndedAt ?? this.now()
     const startMs = evt?.durationMs !== undefined ? Math.min(run.startedAt, endMs - evt.durationMs) : run.startedAt
     run.root.startMs = startMs
     run.root.endMs = endMs
@@ -1023,9 +1049,9 @@ export class SpanBuilder {
       "openclaw.history.messages": run.inheritedHistory.length,
     })
 
-    for (const span of run.openModelCalls.values()) abandon(span, now)
-    for (const span of run.openToolCalls.values()) abandon(span, now)
-    if (run.openCompaction) abandon(run.openCompaction, now)
+    for (const span of run.openModelCalls.values()) abandon(span, endMs)
+    for (const span of run.openToolCalls.values()) abandon(span, endMs)
+    if (run.openCompaction) abandon(run.openCompaction, endMs)
     const spans = [
       run.root,
       ...run.llmCalls,
@@ -1132,6 +1158,7 @@ export class SpanBuilder {
       for (const [i, entry] of assistants.entries()) {
         run.llmCalls.push(this.synthesizeCall(run, entry, i, transcript, runStartMs))
       }
+      this.synthesizeWorkshopUsageCall(run, runStartMs)
       this.applyAggregateIfUnreported(run)
       return assistants
     }
@@ -1157,6 +1184,35 @@ export class SpanBuilder {
     }
     this.applyAggregateIfUnreported(run)
     return assistants
+  }
+
+  private synthesizeWorkshopUsageCall(run: RunState, startMs: number): void {
+    const { workshopEndedAt: endMs, output } = run
+    if (endMs === undefined || !output || run.llmCalls.length > 0 || run.openModelCalls.size > 0) return
+    if (Number(run.aggregateUsage["gen_ai.usage.total_tokens"] ?? 0) <= 0) return
+
+    const message = normalizeMessage(output.lastAssistant)
+    run.llmCalls.push({
+      spanId: hashHex(`${run.runId}:llm_request:aggregate`, 16),
+      traceId: run.traceId,
+      parentSpanId: run.root.spanId,
+      name: "llm_request",
+      kind: KIND_INTERNAL,
+      startMs,
+      endMs,
+      outcome: run.endEvent?.success ? "ok" : "error",
+      attrs: {
+        "gen_ai.operation.name": "chat",
+        "gen_ai.provider.name": output.provider,
+        "gen_ai.system": output.provider,
+        "gen_ai.request.model": run.root.attrs["gen_ai.request.model"] ?? output.model,
+        "gen_ai.response.model": output.model,
+        "llm_request.call_index": 0,
+        "openclaw.call.source": "aggregate",
+        "gen_ai.input.messages:gated": run.inputMessages.length > 0 ? run.inputMessages : undefined,
+        "gen_ai.output.messages:gated": message ? [{ ...message, role: "assistant" }] : undefined,
+      },
+    })
   }
 
   /** Everything the model saw before a given transcript index, including history the harness withheld. */
@@ -1362,8 +1418,8 @@ function sessionAttrs(sessionId: string | undefined): AttrInput {
   return { "session.id": sessionId, "gen_ai.session.id": sessionId }
 }
 
-function abandon(span: SpanRecord, now: number): void {
-  span.endMs = now
+function abandon(span: SpanRecord, endMs: number): void {
+  span.endMs = Math.max(endMs, span.startMs)
   span.outcome = "error"
   span.attrs["openclaw.outcome"] = "abandoned"
   span.attrs["error.type"] = "abandoned"
