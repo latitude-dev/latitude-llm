@@ -765,6 +765,8 @@ export class SpanBuilder {
   // ─── Internals ────────────────────────────────────────────────────────────
 
   private ensureRun(runId: string, ctx: OpenClawAgentContext): RunState | undefined {
+    // OpenClaw's cron trigger scripts can call tools but have no agent_end hook.
+    if (runId.startsWith("cron-trigger:")) return
     const existing = this.runs.get(runId)
     if (existing) {
       this.mergeCtx(existing, ctx)
