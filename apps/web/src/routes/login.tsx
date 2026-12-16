@@ -1,6 +1,6 @@
 import { Button, GitHubIcon, GoogleIcon, Icon, Input, Text, useMountEffect } from "@repo/ui"
 import { createFileRoute, redirect } from "@tanstack/react-router"
-import { AlertCircle, ArrowRight, Mail } from "lucide-react"
+import { AlertCircle, Mail } from "lucide-react"
 import { type SubmitEvent, useCallback, useRef, useState } from "react"
 import z from "zod"
 import { AuthScreen } from "../components/auth-screen.tsx"
@@ -188,17 +188,6 @@ function LoginPage() {
     <AuthScreen>
       <div className="flex flex-col items-center justify-center gap-y-1 -mt-2">
         <Text.H3 align="center">Welcome to Latitude</Text.H3>
-        <a
-          href="https://app.latitude.so"
-          target="_blank"
-          rel="noopener noreferrer"
-          className="flex items-center gap-1 mt-1 bg-primary-muted hover:bg-primary-muted/80 transition-colors rounded-xl py-0.5 pl-3 pr-1.5"
-        >
-          <Text.H6 color="primary" weight="medium">
-            Latitude V1 is still available, click to access
-          </Text.H6>
-          <Icon icon={ArrowRight} size="xs" color="primary" />
-        </a>
       </div>
 
       <div className="flex flex-col gap-4 rounded-xl overflow-hidden shadow-none bg-muted/50 border border-border p-6">
