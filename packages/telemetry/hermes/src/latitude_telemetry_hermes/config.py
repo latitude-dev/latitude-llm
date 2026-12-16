@@ -190,15 +190,11 @@ def _text(key: str, default: str = "") -> str:
 
 def _number(key: str, default: int) -> int:
     value = _raw(key)
-    if isinstance(value, bool):
-        return default
-    if isinstance(value, (int, float)):
-        return int(value)
-    if value is None:
+    if isinstance(value, bool) or value is None:
         return default
     try:
-        return int(str(value).strip())
-    except ValueError:
+        return int(value) if isinstance(value, (int, float)) else int(str(value).strip())
+    except (ValueError, OverflowError):
         _warn_once(key, f"ignoring non-numeric {key}={value!r}")
         return default
 

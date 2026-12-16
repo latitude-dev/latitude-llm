@@ -276,6 +276,20 @@ def test_the_status_message_is_withheld_when_capture_is_disabled():
     assert tool["status"]["code"] == 2, "the failure itself still shows"
 
 
+def test_non_finite_attributes_do_not_invalidate_export_json():
+    import json
+
+    attrs = _encode_attrs(
+        {"bad_cost": float("nan"), "bad_latency": float("inf"), "valid_cost": 0.125},
+        allow_content=True,
+    )
+
+    strict_json = json.dumps(attrs, allow_nan=False)
+    decoded = attr_map(json.loads(strict_json))
+    assert "bad_cost" not in decoded and "bad_latency" not in decoded
+    assert decoded["valid_cost"] == 0.125
+
+
 def test_service_name_override_reaches_the_resource(monkeypatch):
     monkeypatch.setenv("LATITUDE_HERMES_SERVICE_NAME", "alescript")
     reset_config()

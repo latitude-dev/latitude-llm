@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import math
 import socket
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
@@ -73,6 +74,8 @@ def _encode_attrs(
             # still shows what the emitter actually sent.
             out.append({"key": key, "value": {"stringValue": opts.mask}})
             continue
+        if isinstance(value, float) and not math.isfinite(value):
+            continue
         if gated:
             value = _budget(value, opts.max_content_chars)
             if opts.redaction_available:
@@ -112,19 +115,22 @@ def _truncate_messages(messages: List[Any], max_chars: int) -> List[Any]:
     head: List[Any] = []
     tail: List[Any] = []
     budget = max_chars - 160  # room for the marker message
+    head_size = tail_size = 0
     low, high = 0, len(messages) - 1
     while low <= high:
-        if sizes[low] <= sizes[high] or not tail:
-            if budget - sizes[low] < 0:
-                break
+        head_fits = sizes[low] <= budget
+        tail_fits = sizes[high] <= budget
+        if not head_fits and not tail_fits:
+            break
+        if head_fits and (not tail_fits or head_size <= tail_size):
+            head_size += sizes[low]
             budget -= sizes[low]
             head.append(messages[low])
             low += 1
         else:
-            if budget - sizes[high] < 0:
-                break
+            tail_size += sizes[high]
             budget -= sizes[high]
-            tail.insert(0, messages[high])
+            tail.append(messages[high])
             high -= 1
     omitted = len(messages) - len(head) - len(tail)
     if omitted <= 0:
@@ -133,7 +139,7 @@ def _truncate_messages(messages: List[Any], max_chars: int) -> List[Any]:
         "role": _OMISSION_ROLE,
         "parts": [{"type": "text", "content": f"[… {omitted} message(s) omitted by the Latitude exporter …]"}],
     }
-    return head + [marker] + tail
+    return [*head, marker, *reversed(tail)]
 
 
 def _resource_attrs(service_name: Optional[str] = None) -> List[Dict[str, Any]]:

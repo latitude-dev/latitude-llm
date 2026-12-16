@@ -55,6 +55,40 @@ def test_a_batch_is_delivered_and_flush_waits_for_it(monkeypatch):
     assert [s["spanId"] for s in spans] == [f"{1:016x}"]
 
 
+def test_single_queued_batch_respects_wire_size_limit(monkeypatch):
+    posted: List[Dict[str, Any]] = []
+    monkeypatch.setattr(transport, "_post_traces", posted.append)
+
+    spans = [_span(index, "café " * 150) for index in range(6)]
+    options = transport._encode_options()
+    sample = transport._build_payload([transport._encode_span(spans[0], options)], options.service_name)
+    limit = len(json.dumps(sample).encode("utf-8")) * 2
+    monkeypatch.setattr(transport, "EXPORT_MAX_PAYLOAD_BYTES", limit)
+
+    transport._ship(spans)
+    _drain()
+
+    assert len(posted) > 1
+    assert all(len(json.dumps(payload).encode("utf-8")) <= limit for payload in posted)
+    assert [span["spanId"] for payload in posted for span in payload["resourceSpans"][0]["scopeSpans"][0]["spans"]] == [
+        span.span_id for span in spans
+    ]
+
+
+def test_oversized_span_does_not_discard_later_spans(monkeypatch):
+    posted: List[Dict[str, Any]] = []
+    monkeypatch.setattr(transport, "_post_traces", posted.append)
+    options = transport._encode_options()
+    small = _span(2)
+    payload = transport._build_payload([transport._encode_span(small, options)], options.service_name)
+    monkeypatch.setattr(transport, "EXPORT_MAX_PAYLOAD_BYTES", len(json.dumps(payload)))
+
+    transport._ship([_span(1, "x" * 4096), small])
+    _drain()
+
+    assert posted == [payload]
+
+
 def test_many_spans_split_into_sub_cap_payloads_with_no_duplicates(monkeypatch):
     posted: List[Dict[str, Any]] = []
     monkeypatch.setattr(transport, "_post_traces", posted.append)
@@ -167,6 +201,16 @@ def test_retry_after_is_honoured():
     assert transport._backoff(1, "2") == 2.0
     assert transport._backoff(1, "not a number") <= 1.0
     assert transport._backoff(1, "999") == 30.0, "a hostile Retry-After is clamped"
+
+
+def test_retry_after_accepts_http_dates_and_non_finite_values_fall_back(monkeypatch):
+    monkeypatch.setattr(transport.time, "time", lambda: 0.0)
+    monkeypatch.setattr(transport.random, "random", lambda: 0.5)
+
+    assert transport._backoff(1, "Thu, 01 Jan 1970 00:00:15 GMT") == 15.0
+    assert transport._backoff(1, "Thu, 01 Jan 1970 00:01:00 GMT") == 30.0
+    assert transport._backoff(1, "Wed, 31 Dec 1969 23:59:59 GMT") == 0.0
+    assert transport._backoff(1, "nan") == 0.5
 
 
 def test_a_full_queue_drops_the_oldest_rather_than_blocking(monkeypatch):

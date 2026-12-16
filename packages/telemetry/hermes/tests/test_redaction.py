@@ -134,3 +134,4 @@ def test_a_huge_message_array_keeps_valid_json_and_marks_the_omission(monkeypatc
     assert isinstance(parsed, list) and len(parsed) < 100
     assert any("omitted by the Latitude exporter" in json.dumps(m) for m in parsed)
     assert "message 0" in json.dumps(parsed[0]), "the head of the conversation survives"
+    assert "message 99" in json.dumps(parsed[-1]), "the latest user message survives"
