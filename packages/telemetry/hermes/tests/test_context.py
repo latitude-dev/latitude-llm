@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import Any, Dict
 
 from latitude_telemetry_hermes.config import (
+    DEFAULT_MAX_CONTENT_CHARS,
     MAX_METADATA_KEYS,
     MAX_TAG_CHARS,
     MAX_TAGS,
@@ -181,6 +182,13 @@ def test_switches_are_boolean_tolerant(monkeypatch):
         monkeypatch.setenv("LATITUDE_HERMES_MEMORY", value)
         reset_config()
         assert _config()["memory"] is expected
+
+
+def test_non_finite_number_in_yaml_does_not_disable_hooks():
+    for setting in (float("nan"), float("inf"), float("-inf")):
+        set_plugin_context(_Ctx({"max_content_chars": setting}))
+        assert _config()["enabled"] is True
+        assert _config()["max_content_chars"] == DEFAULT_MAX_CONTENT_CHARS
 
 
 def test_the_package_version_matches_pyproject():

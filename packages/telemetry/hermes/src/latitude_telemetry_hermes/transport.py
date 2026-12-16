@@ -7,9 +7,12 @@ from __future__ import annotations
 
 import atexit
 import json
+import math
 import random
 import threading
 import time
+from datetime import UTC
+from email.utils import parsedate_to_datetime
 from queue import Empty, Full, Queue
 from typing import Any, Dict, List, Optional, Sequence
 from urllib import error as _urlerr
@@ -93,21 +96,36 @@ def _run() -> None:
         batches = 1
         try:
             options = _encode_options()
-            encoded = [_encode_span(span, options) for span in batch]
-            size = sum(len(json.dumps(span)) for span in encoded)
-            # Coalesce whatever else is already queued, so a turn that closed
-            # many spans at once becomes few requests rather than many.
-            while size < EXPORT_MAX_PAYLOAD_BYTES:
+            envelope = _build_payload([], options.service_name)
+            envelope_size = len(json.dumps(envelope))
+            encoded = []
+            size = envelope_size
+            split = False
+            while True:
+                for span in batch:
+                    span_json = _encode_span(span, options)
+                    span_size = len(json.dumps(span_json))
+                    if envelope_size + span_size > EXPORT_MAX_PAYLOAD_BYTES:
+                        _debug(f"encoded span exceeds export payload limit: dropped {span_size} bytes")
+                        continue
+                    # The default JSON encoding is ASCII and separates list items
+                    # with ", ", matching the body serialized by _post_traces.
+                    if encoded and size + 2 + span_size > EXPORT_MAX_PAYLOAD_BYTES:
+                        _post_traces(_build_payload(encoded, options.service_name))
+                        encoded = []
+                        size = envelope_size
+                        split = True
+                    size += span_size + (2 if encoded else 0)
+                    encoded.append(span_json)
+                if split or size >= EXPORT_MAX_PAYLOAD_BYTES:
+                    break
                 try:
-                    extra = _QUEUE.get_nowait()
+                    batch = _QUEUE.get_nowait()
                 except Empty:
                     break
                 batches += 1
-                for span in extra:
-                    span_json = _encode_span(span, options)
-                    encoded.append(span_json)
-                    size += len(json.dumps(span_json))
-            _post_traces(_build_payload(encoded, options.service_name))
+            if encoded:
+                _post_traces(_build_payload(encoded, options.service_name))
         except Exception as exc:  # fail-open
             _debug(f"export failed: {exc}")
         finally:
@@ -159,10 +177,19 @@ def _attempt_post(url: str, data: bytes, cfg: Dict[str, Any], attempt: int) -> O
 
 def _backoff(attempt: int, retry_after: Any) -> float:
     if retry_after:
+        header = str(retry_after).strip()
         try:
-            return min(30.0, max(0.0, float(str(retry_after).strip())))
+            delay = float(header)
         except ValueError:
-            pass
+            try:
+                date = parsedate_to_datetime(header)
+                if date.tzinfo is None:
+                    date = date.replace(tzinfo=UTC)
+                delay = date.timestamp() - time.time()
+            except (ValueError, OverflowError, OSError):
+                delay = math.nan
+        if math.isfinite(delay):
+            return min(30.0, max(0.0, delay))
     return min(8.0, (2 ** (attempt - 1)) * 0.5) * (0.5 + random.random())
 
 
