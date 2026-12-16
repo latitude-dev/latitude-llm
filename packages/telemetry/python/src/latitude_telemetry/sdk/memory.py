@@ -154,38 +154,37 @@ class MemoryTelemetry:
             return _async_run()
 
         token = otel_context.attach(trace.set_span_in_context(span))
+        defer_end = False
         try:
             result = execute()
+            if not inspect.isawaitable(result):
+                _record_search(result)
+                return result
+            defer_end = True
         except Exception as error:
             span.record_exception(error)
             span.set_status(Status(StatusCode.ERROR, str(error)))
-            span.end()
-            otel_context.detach(token)
             raise
-
-        if inspect.isawaitable(result):
+        finally:
+            if not defer_end:
+                span.end()
             otel_context.detach(token)
 
-            async def _await_result() -> Any:
-                inner_token = otel_context.attach(trace.set_span_in_context(span))
-                try:
-                    awaited = await result
-                    _record_search(awaited)
-                    return awaited
-                except Exception as error:
-                    span.record_exception(error)
-                    span.set_status(Status(StatusCode.ERROR, str(error)))
-                    raise
-                finally:
-                    span.end()
-                    otel_context.detach(inner_token)
+        async def _await_result() -> Any:
+            inner_token = otel_context.attach(trace.set_span_in_context(span))
+            try:
+                awaited = await result
+                _record_search(awaited)
+                return awaited
+            except Exception as error:
+                span.record_exception(error)
+                span.set_status(Status(StatusCode.ERROR, str(error)))
+                raise
+            finally:
+                span.end()
+                otel_context.detach(inner_token)
 
-            return _await_result()
-
-        _record_search(result)
-        span.end()
-        otel_context.detach(token)
-        return result
+        return _await_result()
 
     def create(
         self,
