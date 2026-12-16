@@ -117,8 +117,6 @@ def _run() -> None:
                         split = True
                     size += span_size + (2 if encoded else 0)
                     encoded.append(span_json)
-                # Coalesce small batches while they fit. Once split, give the
-                # rest of the queue its own export turn.
                 if split or size >= EXPORT_MAX_PAYLOAD_BYTES:
                     break
                 try:

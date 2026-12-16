@@ -13,15 +13,9 @@ from latitude_telemetry_hermes.otlp import _build_otlp, _encode_attrs
 
 
 def _fake_hermes_redactor(monkeypatch) -> None:
-    """Stand in for agent.redact.redact_sensitive_text, which only exists inside
-    a real Hermes install."""
-    monkeypatch.setattr(
-        redact,
-        "_resolve_redactor",
-        lambda: (lambda text: text.replace("sk-live-abc123", "[REDACTED]")),
-    )
-    redact._reset_for_tests()
-    monkeypatch.setattr(redact, "_REDACTOR", redact._UNSET, raising=False)
+    """Install a stand-in without racing the export thread's lazy resolver."""
+    with redact._LOCK:
+        monkeypatch.setattr(redact, "_REDACTOR", lambda text: text.replace("sk-live-abc123", "[REDACTED]"))
 
 
 def _encode(attrs: Dict[str, Any], allow_content: bool = True) -> Dict[str, Any]:
