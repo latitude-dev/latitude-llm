@@ -6,6 +6,7 @@ import atexit
 import logging
 import signal
 import sys
+from threading import Lock, current_thread, main_thread
 from typing import Callable, TypedDict, cast
 
 from opentelemetry import trace
@@ -30,7 +31,9 @@ logger = logging.getLogger(__name__)
 
 SERVICE_NAME_DEFAULT = "latitude-telemetry-python"
 
-_shutdown_handlers_registered = False
+_shutdown_registration_lock = Lock()
+_shutdown_callback: Callable[[], None] | None = None
+_signal_handlers_registered = False
 
 
 class _InitLatitudeResult(TypedDict):
@@ -193,23 +196,27 @@ class Latitude:
         return get_latitude_tracer(self.provider, scope, context)
 
     def _register_shutdown_handlers(self) -> None:
-        global _shutdown_handlers_registered
+        global _shutdown_callback, _signal_handlers_registered
 
-        if _shutdown_handlers_registered:
-            return
+        with _shutdown_registration_lock:
+            if _shutdown_callback is None:
+                atexit.register(self.shutdown)
+                _shutdown_callback = self.shutdown
 
-        atexit.register(self.shutdown)
+            if _signal_handlers_registered or current_thread() is not main_thread():
+                return
+            shutdown = _shutdown_callback
 
-        def _handle_signal(_signum: int, _frame: object) -> None:
-            try:
-                self.shutdown()
-            except Exception:
-                logger.exception("Error during Latitude Telemetry shutdown")
-            sys.exit(0)
+            def _handle_signal(_signum: int, _frame: object) -> None:
+                try:
+                    shutdown()
+                except Exception:
+                    logger.exception("Error during Latitude Telemetry shutdown")
+                sys.exit(0)
 
-        signal.signal(signal.SIGTERM, _handle_signal)
-        signal.signal(signal.SIGINT, _handle_signal)
-        _shutdown_handlers_registered = True
+            signal.signal(signal.SIGTERM, _handle_signal)
+            signal.signal(signal.SIGINT, _handle_signal)
+            _signal_handlers_registered = True
 
 
 def init_latitude(
