@@ -61,31 +61,20 @@ See `references/core/determinism.md` for detailed explanation.
 
 ### Ensure Temporal CLI is installed
 
-Check if `temporal` CLI is installed. If not, follow these instructions:
+Use Temporal CLI 1.10.1 for this setup. Run `temporal --version` to check an existing installation. To install this version, download the archive for your OS and architecture from the [v1.10.1 release](https://github.com/temporalio/cli/releases/tag/v1.10.1).
 
-#### macOS
+| OS | Architecture | Archive | SHA-256 |
+| --- | --- | --- | --- |
+| macOS | amd64 | `temporal_cli_1.10.1_darwin_amd64.tar.gz` | `8ec6c513ad2177de4eb15d2cb17a4fe5070e6078afd7f80bdfcc37fae459d3c4` |
+| macOS | arm64 | `temporal_cli_1.10.1_darwin_arm64.tar.gz` | `94f7f982b26438e8abbde6000ba471b694be6a2413b31f6162f87a9f9c48c738` |
+| Linux | amd64 | `temporal_cli_1.10.1_linux_amd64.tar.gz` | `4c1500e2ce2d4de136e5fe8852d9b7f82eb62f19b6b383b3e0c040519a9d20b1` |
+| Linux | arm64 | `temporal_cli_1.10.1_linux_arm64.tar.gz` | `2f748e9411b37c9cabb57f1f08e37765388c12b5534432c7aea28b593df9145d` |
+| Windows | amd64 | `temporal_cli_1.10.1_windows_amd64.zip` | `5069cdb76569914305ed7c90e1c8406cd27bcb6c2a822fce201a488c34ab074f` |
+| Windows | arm64 | `temporal_cli_1.10.1_windows_arm64.zip` | `dcd1964a5544bbd2e3c8036abc273100d4171cf192a55347a87ab525872aea08` |
 
-```
-brew install temporal
-```
+Calculate the archive's SHA-256 with `shasum -a 256 <archive>` on macOS, `sha256sum <archive>` on Linux, or `Get-FileHash -Algorithm SHA256 -LiteralPath <archive>` in PowerShell. Stop if the digest differs from the table.
 
-#### Linux
-
-Check your machine's architecture and download the appropriate archive:
-
-- [Linux amd64](https://temporal.download/cli/archive/latest?platform=linux&arch=amd64)
-- [Linux arm64](https://temporal.download/cli/archive/latest?platform=linux&arch=arm64)
-
-Once you've downloaded the file, extract the downloaded archive and add the temporal binary to your PATH by copying it to a directory like /usr/local/bin
-
-#### Windows
-
-Check your machine's architecture and download the appropriate archive:
-
-- [Windows amd64](https://temporal.download/cli/archive/latest?platform=windows&arch=amd64)
-- [Windows arm64](https://temporal.download/cli/archive/latest?platform=windows&arch=arm64)
-
-Once you've downloaded the file, extract the downloaded archive and add the temporal.exe binary to your PATH.
+After verification, extract the archive and add the `temporal` binary (`temporal.exe` on Windows) to your `PATH`. Run `temporal --version` to confirm the installation.
 
 ### Read All Relevant References
 
