@@ -222,6 +222,29 @@ const runRedaction = (opts: {
   return { effect, inserted, eventsPublisher, storage }
 }
 
+describe("processIngestedSpansUseCase span identity", () => {
+  it("inserts a repeated span once without dropping spans on other traces or projects", async () => {
+    const spanId = "b7ad6b7169203331"
+    const repeated = { ...spanWith([], spanId), status: { code: 2 } }
+    const otherTrace = { ...repeated, traceId: "1234567890abcdef1234567890abcdef" }
+    const otherProject = spanWith([], spanId, "other")
+    const { effect, inserted } = runRedaction({
+      payload: payloadFor([repeated, repeated, otherTrace, otherProject]),
+      projectIdBySlug: { other: OTHER_PROJECT_ID },
+    })
+
+    await Effect.runPromise(effect)
+
+    expect(inserted).toHaveLength(1)
+    expect(inserted[0]).toHaveLength(3)
+    expect(inserted[0]).toMatchObject([
+      { projectId: PROJECT_ID, traceId: repeated.traceId, spanId, statusCode: "error" },
+      { projectId: PROJECT_ID, traceId: otherTrace.traceId, spanId },
+      { projectId: OTHER_PROJECT_ID, traceId: repeated.traceId, spanId },
+    ])
+  })
+})
+
 describe("processIngestedSpansUseCase redaction", () => {
   it("inserts byte-identical rows when no project opted in", async () => {
     const withoutField = runRedaction({})
