@@ -1,5 +1,5 @@
 import type { DomainEvent, EventsPublisher } from "@domain/events"
-import { Data, Effect, Fiber, Result, Schedule } from "effect"
+import { Data, Effect, Exit, Fiber, Result, Schedule } from "effect"
 import type { Pool, PoolClient } from "pg"
 
 export interface OutboxEventRow {
@@ -74,7 +74,7 @@ const processBatchEffect = <TPublishError>(
         payload: row.payload,
       } as DomainEvent
 
-      const publishResult = yield* Effect.result(publisher.publish(event))
+      const publishResult = yield* Effect.result(publisher.publish(event, { id: row.id, occurredAt: row.occurred_at }))
 
       if (Result.isSuccess(publishResult)) {
         processedIds.push(row.id)
@@ -94,28 +94,29 @@ const pollEffect = <TPublishError>(
   config: PollingOutboxConsumerConfig,
   publisher: EventsPublisher<TPublishError>,
 ): Effect.Effect<number, unknown, never> =>
-  Effect.gen(function* () {
-    const client = yield* Effect.tryPromise(() => config.pool.connect())
+  // stop() interrupts this, so connect must be uninterruptible and ROLLBACK in onExit (tapError skips interruption).
+  Effect.acquireUseRelease(
+    Effect.tryPromise(() => config.pool.connect()),
+    (client) =>
+      Effect.gen(function* () {
+        yield* Effect.tryPromise(() => client.query("BEGIN"))
 
-    const result = yield* Effect.gen(function* () {
-      yield* Effect.tryPromise(() => client.query("BEGIN"))
+        const processedCount = yield* processBatchEffect(client, publisher, config.batchSize)
 
-      const processedCount = yield* processBatchEffect(client, publisher, config.batchSize)
+        yield* Effect.tryPromise(() => client.query("COMMIT"))
 
-      yield* Effect.tryPromise(() => client.query("COMMIT"))
+        if (processedCount > 0) {
+          yield* Effect.logInfo(`Processed ${processedCount} events`)
+        }
 
-      if (processedCount > 0) {
-        yield* Effect.logInfo(`Processed ${processedCount} events`)
-      }
-
-      return processedCount
-    }).pipe(
-      Effect.tapError(() => Effect.tryPromise(() => client.query("ROLLBACK")).pipe(Effect.ignore)),
-      Effect.ensuring(Effect.sync(() => client.release())),
-    )
-
-    return result
-  })
+        return processedCount
+      }).pipe(
+        Effect.onExit((exit) =>
+          Exit.isSuccess(exit) ? Effect.void : Effect.tryPromise(() => client.query("ROLLBACK")).pipe(Effect.ignore),
+        ),
+      ),
+    (client) => Effect.sync(() => client.release()),
+  )
 
 export const createPollingOutboxConsumer = <TPublishError>(
   config: PollingOutboxConsumerConfig,
