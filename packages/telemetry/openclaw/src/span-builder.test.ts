@@ -762,6 +762,70 @@ describe("subagents", () => {
     expect(root(child).traceId).toBe(root(h.emitted[1] as BuildResult).traceId)
   })
 
+  it.each([
+    { outcome: "ok", expected: "completed" },
+    { outcome: "timeout", expected: "error" },
+  ])("finalizes a child with a $outcome subagent event and no agent_end", ({ outcome, expected }) => {
+    const h = harness()
+    spawnFromParent(h)
+    const childCtx = ctx({ runId: "child-1", sessionId: "sess-child", sessionKey: childKey })
+    h.builder.onLlmInput(llmInput({ runId: "child-1" }), childCtx)
+    h.builder.onLlmOutput(llmOutput({ runId: "child-1" }), childCtx)
+    h.clock.now += 300
+    const endedAt = h.clock.now
+    h.builder.onSubagentEnded(
+      { runId: "child-1", targetSessionKey: childKey, outcome, endedAt },
+      { runId: "child-1", requesterSessionKey: parentKey },
+    )
+    expect(h.emitted).toHaveLength(0)
+    h.clock.now += 1_500
+    h.fireTimers()
+
+    expect(h.builder.inflightCount()).toBe(1)
+    expect(h.emitted).toHaveLength(1)
+    const [child] = h.emitted
+    if (!child) throw new Error("Missing child trace")
+    expect(child.runId).toBe("child-1")
+    expect(root(child).attrs["openclaw.outcome"]).toBe(expected)
+    expect(root(child).endMs).toBe(endedAt)
+  })
+
+  it("never ends a late open child span before its own start", () => {
+    const h = harness()
+    spawnFromParent(h)
+    const childCtx = ctx({ runId: "child-1", sessionId: "sess-child", sessionKey: childKey })
+    h.builder.onLlmInput(llmInput({ runId: "child-1" }), childCtx)
+    h.clock.now += 300
+    const endedAt = h.clock.now
+    h.builder.onSubagentEnded({ runId: "child-1", outcome: "ok", endedAt }, { runId: "child-1" })
+    h.clock.now += 100
+    h.builder.onBeforeToolCall({ toolName: "late-tool", params: {}, runId: "child-1", toolCallId: "late" }, {})
+    h.clock.now += 1_400
+    h.fireTimers()
+
+    const [child] = h.emitted
+    if (!child) throw new Error("Missing child trace")
+    const [lateTool] = byName(child, "tool_call:late-tool")
+    if (!lateTool) throw new Error("Missing late tool span")
+    expect(root(child).endMs).toBe(endedAt)
+    expect(lateTool.endMs).toBe(lateTool.startMs)
+  })
+
+  it("uses the agent_end payload if it arrives during the subagent grace period", () => {
+    const h = harness()
+    spawnFromParent(h)
+    const childCtx = ctx({ runId: "child-1", sessionId: "sess-child", sessionKey: childKey })
+    h.builder.onLlmInput(llmInput({ runId: "child-1" }), childCtx)
+    h.builder.onSubagentEnded({ runId: "child-1", outcome: "ok" }, { runId: "child-1" })
+    h.builder.onAgentEnd(agentEnd({ messages: [assistant("child answer", h.clock.now)] }), childCtx)
+    h.fireTimers()
+
+    expect(h.emitted).toHaveLength(1)
+    const [child] = h.emitted
+    if (!child) throw new Error("Missing child trace")
+    expect(root(child).attrs["gen_ai.output.messages:gated"]).toBeDefined()
+  })
+
   it("ships the subagent wrapper on its own when it ends after the parent", () => {
     const h = harness()
     spawnFromParent(h)
