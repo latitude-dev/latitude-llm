@@ -514,6 +514,15 @@ describe("resolveTokens", () => {
       expect(r.tokensCacheRead).toBe(100)
       expect(r.tokensInput).toBe(350) // 500 - 100 - 50
     })
+
+    it("prefers ai.usage.outputTokenDetails.reasoningTokens over ai.usage.reasoningTokens", () => {
+      const attrs = [
+        int("ai.usage.outputTokens", 200),
+        int("ai.usage.outputTokenDetails.reasoningTokens", 60),
+        int("ai.usage.reasoningTokens", 999),
+      ]
+      expect(resolveTokens(attrs, "openai").tokensReasoning).toBe(60)
+    })
   })
 
   // ═══════════════════════════════════════════════════════
@@ -763,6 +772,44 @@ describe("resolveTokens", () => {
       expect(r.tokensOutput).toBe(93)
       expect(r.tokensInput + r.tokensCacheRead + r.tokensCacheCreate).toBe(9191)
       expect(r.tokensInput + r.tokensCacheRead + r.tokensCacheCreate + r.tokensOutput).toBe(9284)
+    })
+
+    it("Vercel AI SDK v5 streamText with Gemini thinking (reasoning outside output)", () => {
+      const attrs = [
+        int("gen_ai.usage.input_tokens", 1000),
+        int("gen_ai.usage.output_tokens", 180),
+        int("ai.usage.inputTokens", 1000),
+        int("ai.usage.outputTokens", 180),
+        int("ai.usage.totalTokens", 1500),
+        int("ai.usage.reasoningTokens", 320),
+      ]
+
+      expect(resolveTokens(attrs, "google")).toEqual({
+        tokensInput: 1000,
+        tokensCacheRead: 0,
+        tokensCacheCreate: 0,
+        tokensOutput: 180,
+        tokensReasoning: 320,
+      })
+    })
+
+    it("Vercel AI SDK v5 streamText with OpenAI reasoning (reasoning inside output)", () => {
+      const attrs = [
+        int("gen_ai.usage.input_tokens", 1000),
+        int("gen_ai.usage.output_tokens", 500),
+        int("ai.usage.inputTokens", 1000),
+        int("ai.usage.outputTokens", 500),
+        int("ai.usage.totalTokens", 1500),
+        int("ai.usage.reasoningTokens", 320),
+      ]
+
+      expect(resolveTokens(attrs, "openai")).toEqual({
+        tokensInput: 1000,
+        tokensCacheRead: 0,
+        tokensCacheCreate: 0,
+        tokensOutput: 180,
+        tokensReasoning: 320,
+      })
     })
 
     it("OTEL v1.37+ OpenAI, no cache, no reasoning", () => {

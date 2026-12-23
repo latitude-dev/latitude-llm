@@ -44,6 +44,7 @@ const reasoningCandidates = [
   fromInt("gen_ai.usage.reasoning_tokens"),
   fromInt("llm.token_count.completion_details.reasoning"),
   fromInt("ai.usage.outputTokenDetails.reasoningTokens"),
+  fromInt("ai.usage.reasoningTokens"),
 ]
 
 const totalCandidates = [
