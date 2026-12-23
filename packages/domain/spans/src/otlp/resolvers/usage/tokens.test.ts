@@ -647,6 +647,39 @@ describe("resolveTokens", () => {
       ]
       expect(resolveTokens(attrs, "anthropic.messages").tokensInput).toBe(500)
     })
+
+    it("preserves the legacy cache === reasoning tie without ai.usage.inputTokens, leaving input unresolved", () => {
+      const attrs = [
+        int("gen_ai.usage.input_tokens", 1_200),
+        int("gen_ai.usage.output_tokens", 1_000),
+        int("gen_ai.usage.cache_read.input_tokens", 800),
+        int("gen_ai.usage.reasoning_tokens", 800),
+        int("gen_ai.usage.total_tokens", 3_000),
+      ]
+
+      expect(resolveTokens(attrs, "openai")).toEqual({
+        tokensInput: 400,
+        tokensCacheRead: 800,
+        tokensCacheCreate: 0,
+        tokensOutput: 200,
+        tokensReasoning: 800,
+      })
+    })
+
+    it("leaves the equal cache and reasoning tie to the fallbacks when Vercel input is below cache", () => {
+      const attrs = [
+        int("gen_ai.usage.input_tokens", 2_000),
+        int("gen_ai.usage.output_tokens", 5_000),
+        int("ai.usage.inputTokens", 2_000),
+        int("ai.usage.outputTokens", 5_000),
+        int("ai.usage.totalTokens", 11_096),
+        int("ai.usage.reasoningTokens", 4_096),
+        int("ai.usage.cachedInputTokens", 4_096),
+      ]
+      const r = resolveTokens(attrs, "google")
+      expect(r.tokensInput).toBe(2_000)
+      expect(r.tokensOutput).toBe(904)
+    })
   })
 
   // ═══════════════════════════════════════════════════════
@@ -790,6 +823,27 @@ describe("resolveTokens", () => {
         tokensCacheCreate: 0,
         tokensOutput: 180,
         tokensReasoning: 320,
+      })
+    })
+
+    it("Vercel AI SDK v5 streamText with Gemini thinking and cache reads of the same size", () => {
+      // cache === reasoning, so additive × inclusive and inclusive × additive both match the total
+      const attrs = [
+        int("gen_ai.usage.input_tokens", 10_000),
+        int("gen_ai.usage.output_tokens", 180),
+        int("ai.usage.inputTokens", 10_000),
+        int("ai.usage.outputTokens", 180),
+        int("ai.usage.totalTokens", 14_276),
+        int("ai.usage.reasoningTokens", 4_096),
+        int("ai.usage.cachedInputTokens", 4_096),
+      ]
+
+      expect(resolveTokens(attrs, "google")).toEqual({
+        tokensInput: 5_904,
+        tokensCacheRead: 4_096,
+        tokensCacheCreate: 0,
+        tokensOutput: 180,
+        tokensReasoning: 4_096,
       })
     })
 
