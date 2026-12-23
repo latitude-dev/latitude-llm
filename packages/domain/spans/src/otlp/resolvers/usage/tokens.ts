@@ -44,6 +44,7 @@ const reasoningCandidates = [
   fromInt("gen_ai.usage.reasoning_tokens"),
   fromInt("llm.token_count.completion_details.reasoning"),
   fromInt("ai.usage.outputTokenDetails.reasoningTokens"),
+  fromInt("ai.usage.reasoningTokens"),
 ]
 
 const totalCandidates = [
@@ -131,6 +132,7 @@ function inferFromTotal(
   cache: number,
   reasoning: number,
   rawTotal: number,
+  preferInclusiveInput: boolean,
 ): InferredInclusivity | null {
   if (rawTotal <= 0) return null
   if (cache === 0 && reasoning === 0) return null
@@ -157,11 +159,15 @@ function inferFromTotal(
 
   if (matches.length === 0) return null
 
+  // cache === reasoning makes two formulas match the total; a Vercel span keeps the inclusive-input one.
+  const inclusiveInputMatches = preferInclusiveInput ? matches.filter((m) => m.input) : []
+  const decided = inclusiveInputMatches.length > 0 ? inclusiveInputMatches : matches
+
   // If all matching formulas agree on a side, that side is determined.
   // When they disagree (sub-category is 0 → formulas collapse), that
   // side is null and falls through to convention/provider detection.
-  const inputs = new Set(matches.map((m) => m.input))
-  const outputs = new Set(matches.map((m) => m.output))
+  const inputs = new Set(decided.map((m) => m.input))
+  const outputs = new Set(decided.map((m) => m.output))
 
   return {
     input: inputs.size === 1 ? [...inputs][0] : null,
@@ -256,7 +262,11 @@ export function resolveTokens(attrs: readonly OtlpKeyValue[], provider: string):
     : cacheRead + cacheCreate
 
   // Strategy 1: infer from rawTotal arithmetic
-  const inferred = rawTotal ? inferFromTotal(rawInput, rawOutput, cache, reasoning, rawTotal) : null
+  const preferInclusiveInput =
+    intAttr(attrs, "ai.usage.inputTokens") === rawInput && isInclusiveInputPossible(rawInput, cache)
+  const inferred = rawTotal
+    ? inferFromTotal(rawInput, rawOutput, cache, reasoning, rawTotal, preferInclusiveInput)
+    : null
 
   // Strategy 2+3: convention/provider fallback for anything strategy 1 couldn't determine
   const inputInclusive =

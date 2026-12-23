@@ -514,6 +514,15 @@ describe("resolveTokens", () => {
       expect(r.tokensCacheRead).toBe(100)
       expect(r.tokensInput).toBe(350) // 500 - 100 - 50
     })
+
+    it("prefers ai.usage.outputTokenDetails.reasoningTokens over ai.usage.reasoningTokens", () => {
+      const attrs = [
+        int("ai.usage.outputTokens", 200),
+        int("ai.usage.outputTokenDetails.reasoningTokens", 60),
+        int("ai.usage.reasoningTokens", 999),
+      ]
+      expect(resolveTokens(attrs, "openai").tokensReasoning).toBe(60)
+    })
   })
 
   // ═══════════════════════════════════════════════════════
@@ -637,6 +646,39 @@ describe("resolveTokens", () => {
         int("llm.token_count.completion", 10),
       ]
       expect(resolveTokens(attrs, "anthropic.messages").tokensInput).toBe(500)
+    })
+
+    it("preserves the legacy cache === reasoning tie without ai.usage.inputTokens, leaving input unresolved", () => {
+      const attrs = [
+        int("gen_ai.usage.input_tokens", 1_200),
+        int("gen_ai.usage.output_tokens", 1_000),
+        int("gen_ai.usage.cache_read.input_tokens", 800),
+        int("gen_ai.usage.reasoning_tokens", 800),
+        int("gen_ai.usage.total_tokens", 3_000),
+      ]
+
+      expect(resolveTokens(attrs, "openai")).toEqual({
+        tokensInput: 400,
+        tokensCacheRead: 800,
+        tokensCacheCreate: 0,
+        tokensOutput: 200,
+        tokensReasoning: 800,
+      })
+    })
+
+    it("leaves the equal cache and reasoning tie to the fallbacks when Vercel input is below cache", () => {
+      const attrs = [
+        int("gen_ai.usage.input_tokens", 2_000),
+        int("gen_ai.usage.output_tokens", 5_000),
+        int("ai.usage.inputTokens", 2_000),
+        int("ai.usage.outputTokens", 5_000),
+        int("ai.usage.totalTokens", 11_096),
+        int("ai.usage.reasoningTokens", 4_096),
+        int("ai.usage.cachedInputTokens", 4_096),
+      ]
+      const r = resolveTokens(attrs, "google")
+      expect(r.tokensInput).toBe(2_000)
+      expect(r.tokensOutput).toBe(904)
     })
   })
 
@@ -763,6 +805,65 @@ describe("resolveTokens", () => {
       expect(r.tokensOutput).toBe(93)
       expect(r.tokensInput + r.tokensCacheRead + r.tokensCacheCreate).toBe(9191)
       expect(r.tokensInput + r.tokensCacheRead + r.tokensCacheCreate + r.tokensOutput).toBe(9284)
+    })
+
+    it("Vercel AI SDK v5 streamText with Gemini thinking (reasoning outside output)", () => {
+      const attrs = [
+        int("gen_ai.usage.input_tokens", 1000),
+        int("gen_ai.usage.output_tokens", 180),
+        int("ai.usage.inputTokens", 1000),
+        int("ai.usage.outputTokens", 180),
+        int("ai.usage.totalTokens", 1500),
+        int("ai.usage.reasoningTokens", 320),
+      ]
+
+      expect(resolveTokens(attrs, "google")).toEqual({
+        tokensInput: 1000,
+        tokensCacheRead: 0,
+        tokensCacheCreate: 0,
+        tokensOutput: 180,
+        tokensReasoning: 320,
+      })
+    })
+
+    it("Vercel AI SDK v5 streamText with Gemini thinking and cache reads of the same size", () => {
+      // cache === reasoning, so additive × inclusive and inclusive × additive both match the total
+      const attrs = [
+        int("gen_ai.usage.input_tokens", 10_000),
+        int("gen_ai.usage.output_tokens", 180),
+        int("ai.usage.inputTokens", 10_000),
+        int("ai.usage.outputTokens", 180),
+        int("ai.usage.totalTokens", 14_276),
+        int("ai.usage.reasoningTokens", 4_096),
+        int("ai.usage.cachedInputTokens", 4_096),
+      ]
+
+      expect(resolveTokens(attrs, "google")).toEqual({
+        tokensInput: 5_904,
+        tokensCacheRead: 4_096,
+        tokensCacheCreate: 0,
+        tokensOutput: 180,
+        tokensReasoning: 4_096,
+      })
+    })
+
+    it("Vercel AI SDK v5 streamText with OpenAI reasoning (reasoning inside output)", () => {
+      const attrs = [
+        int("gen_ai.usage.input_tokens", 1000),
+        int("gen_ai.usage.output_tokens", 500),
+        int("ai.usage.inputTokens", 1000),
+        int("ai.usage.outputTokens", 500),
+        int("ai.usage.totalTokens", 1500),
+        int("ai.usage.reasoningTokens", 320),
+      ]
+
+      expect(resolveTokens(attrs, "openai")).toEqual({
+        tokensInput: 1000,
+        tokensCacheRead: 0,
+        tokensCacheCreate: 0,
+        tokensOutput: 180,
+        tokensReasoning: 320,
+      })
     })
 
     it("OTEL v1.37+ OpenAI, no cache, no reasoning", () => {
