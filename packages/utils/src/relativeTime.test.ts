@@ -33,6 +33,12 @@ describe("relativeTime", () => {
     expect(relativeTime(new Date(NOW.getTime() - 12 * HOURS))).toBe("12 hours ago")
   })
 
+  it("moves to hours when the rounded minutes reach 60", () => {
+    expect(relativeTime(new Date(NOW.getTime() - 59 * MINUTES - 30 * SECONDS))).toBe("1 hour ago")
+    expect(relativeTime(new Date(NOW.getTime() + 59 * MINUTES + 30 * SECONDS))).toBe("in 1 hour")
+    expect(relativeTime(new Date(NOW.getTime() - 59 * MINUTES - 29 * SECONDS))).toBe("59 minutes ago")
+  })
+
   it("returns 'Yesterday at {time}' for < 2 days", () => {
     const result = relativeTime(new Date(NOW.getTime() - 30 * HOURS))
     expect(result).toMatch(/^Yesterday at \d{1,2}:\d{2}\s[AP]M$/)
