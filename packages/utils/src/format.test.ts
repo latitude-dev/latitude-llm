@@ -193,6 +193,14 @@ describe("formatDuration", () => {
     expect(formatDuration(45 * SECOND)).toBe("45.00s")
   })
 
+  it("moves to the next unit when rounding reaches its threshold", () => {
+    expect(formatDuration(999_960)).toBe("1.0ms")
+    expect(formatDuration(999_960_000)).toBe("1.00s")
+    expect(formatDuration(59_996_000_000)).toBe("1m")
+    expect(formatDuration(999_940)).toBe("999.9µs")
+    expect(formatDuration(59_994_000_000)).toBe("59.99s")
+  })
+
   it("formats single whole units from a minute up", () => {
     expect(formatDuration(1 * MINUTE)).toBe("1m")
     expect(formatDuration(1 * HOUR)).toBe("1h")

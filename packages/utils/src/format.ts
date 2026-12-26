@@ -157,20 +157,30 @@ const NS_PER_HOUR = 60 * NS_PER_MINUTE
 const NS_PER_DAY = 24 * NS_PER_HOUR
 const NS_PER_YEAR = 365 * NS_PER_DAY
 
+function fixedBelow(value: number, decimals: number, limit: number): string | null {
+  const text = value.toFixed(decimals)
+  return Number(text) < limit ? text : null
+}
+
 /**
  * Format a nanosecond duration. Below a minute, one unit with fractional precision
  * (`1_500_000_000` -> `"1.50s"`); from a minute up, the two most-significant non-zero
- * whole units (`90e9` -> `"1m 30s"`).
+ * whole units (`90e9` -> `"1m 30s"`). A value that rounds up to the next unit's
+ * threshold is shown in that unit (`999_960_000` -> `"1.00s"`, not `"1000.0ms"`).
  */
 export function formatDuration(ns: number): string {
-  if (ns < NS_PER_MILLISECOND) return `${(ns / NS_PER_MICROSECOND).toFixed(1)}µs`
-  if (ns < NS_PER_SECOND) return `${(ns / NS_PER_MILLISECOND).toFixed(1)}ms`
-  if (ns < NS_PER_MINUTE) return `${(ns / NS_PER_SECOND).toFixed(2)}s`
-  const years = Math.floor(ns / NS_PER_YEAR)
-  const days = Math.floor((ns % NS_PER_YEAR) / NS_PER_DAY)
-  const hours = Math.floor((ns % NS_PER_DAY) / NS_PER_HOUR)
-  const minutes = Math.floor((ns % NS_PER_HOUR) / NS_PER_MINUTE)
-  const seconds = Math.floor((ns % NS_PER_MINUTE) / NS_PER_SECOND)
+  const micros = ns < NS_PER_MILLISECOND ? fixedBelow(ns / NS_PER_MICROSECOND, 1, 1000) : null
+  if (micros !== null) return `${micros}µs`
+  const millis = ns < NS_PER_SECOND ? fixedBelow(ns / NS_PER_MILLISECOND, 1, 1000) : null
+  if (millis !== null) return `${millis}ms`
+  const secs = ns < NS_PER_MINUTE ? fixedBelow(ns / NS_PER_SECOND, 2, 60) : null
+  if (secs !== null) return `${secs}s`
+  const total = Math.max(ns, NS_PER_MINUTE)
+  const years = Math.floor(total / NS_PER_YEAR)
+  const days = Math.floor((total % NS_PER_YEAR) / NS_PER_DAY)
+  const hours = Math.floor((total % NS_PER_DAY) / NS_PER_HOUR)
+  const minutes = Math.floor((total % NS_PER_HOUR) / NS_PER_MINUTE)
+  const seconds = Math.floor((total % NS_PER_MINUTE) / NS_PER_SECOND)
   const parts = [
     years > 0 ? `${years}y` : null,
     days > 0 ? `${days}d` : null,
