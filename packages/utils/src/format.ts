@@ -157,10 +157,6 @@ const NS_PER_HOUR = 60 * NS_PER_MINUTE
 const NS_PER_DAY = 24 * NS_PER_HOUR
 const NS_PER_YEAR = 365 * NS_PER_DAY
 
-/**
- * Render `value` with `decimals` places, or `null` when the rounded text reaches
- * `limit` (e.g. `999.96` -> `"1000.0"`), so the caller moves on to the next unit.
- */
 function fixedBelow(value: number, decimals: number, limit: number): string | null {
   const text = value.toFixed(decimals)
   return Number(text) < limit ? text : null
