@@ -9,9 +9,6 @@ const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" })
 
 export function extractLeadingEmoji(text: string): [string | null, string] {
   if (!EMOJI_REGEX.test(text)) return [null, text]
-  // The regex only recognises the first code point, but one emoji can span several:
-  // a skin tone (👍🏽), a ZWJ sequence (👩‍💻), a flag (🇺🇸) or a keycap (1️⃣). Take the
-  // whole first grapheme so none of its parts leak into the title.
   const emoji = graphemes.segment(text)[Symbol.iterator]().next().value?.segment
   if (!emoji) return [null, text]
   return [emoji, text.slice(emoji.length).replace(/^\s+/, "")]
