@@ -7,11 +7,11 @@ from __future__ import annotations
 import os
 import threading
 import time
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Optional
 
 from .aux_usage import aux_spans
 from .builder import _Builder
-from .config import _config, _debug, reset_config, set_plugin_context
+from .config import _bind_plugin_context, _config, _debug, reset_config, set_plugin_context
 from .propagation import (
     LATITUDE_TRACEPARENT_VAR,
     PROJECT_VAR,
@@ -316,6 +316,14 @@ def _restore_environ_locked() -> None:
     _ENV_OWNER = None
 
 
+def _bind_hook(ctx: Any, fn: Callable[..., Any]) -> Callable[..., Any]:
+    def _wrapped(**kwargs: Any) -> Any:
+        with _bind_plugin_context(ctx):
+            return fn(**kwargs)
+
+    return _wrapped
+
+
 def register(ctx: Any) -> None:
     """Entry point called by the Hermes plugin system.
 
@@ -325,20 +333,22 @@ def register(ctx: Any) -> None:
     TTFT, and the session hooks bound the memory read and flush the exporter.
     """
     set_plugin_context(ctx)
-    ctx.register_hook("pre_api_request", on_pre_api_request)
-    ctx.register_hook("post_api_request", on_post_api_request)
-    ctx.register_hook("api_request_error", on_api_request_error)
-    ctx.register_hook("pre_llm_call", on_pre_llm_call)
-    ctx.register_hook("post_llm_call", on_post_llm_call)
-    ctx.register_hook("pre_tool_call", on_pre_tool_call)
-    ctx.register_hook("post_tool_call", on_post_tool_call)
-    ctx.register_hook("on_stream_start", on_stream_start)
-    if _config().get("stream_ttft"):
-        ctx.register_hook("on_stream_delta", on_stream_delta)
-    ctx.register_hook("on_stream_end", on_stream_end)
-    ctx.register_hook("on_session_start", on_session_start)
-    ctx.register_hook("on_session_end", on_session_end)
-    ctx.register_hook("on_session_reset", on_session_reset)
-    ctx.register_hook("on_session_finalize", on_session_finalize)
-    ctx.register_hook("subagent_start", on_subagent_start)
-    ctx.register_hook("subagent_stop", on_subagent_stop)
+    ctx.register_hook("pre_api_request", _bind_hook(ctx, on_pre_api_request))
+    ctx.register_hook("post_api_request", _bind_hook(ctx, on_post_api_request))
+    ctx.register_hook("api_request_error", _bind_hook(ctx, on_api_request_error))
+    ctx.register_hook("pre_llm_call", _bind_hook(ctx, on_pre_llm_call))
+    ctx.register_hook("post_llm_call", _bind_hook(ctx, on_post_llm_call))
+    ctx.register_hook("pre_tool_call", _bind_hook(ctx, on_pre_tool_call))
+    ctx.register_hook("post_tool_call", _bind_hook(ctx, on_post_tool_call))
+    ctx.register_hook("on_stream_start", _bind_hook(ctx, on_stream_start))
+    with _bind_plugin_context(ctx):
+        stream_ttft = _config().get("stream_ttft")
+    if stream_ttft:
+        ctx.register_hook("on_stream_delta", _bind_hook(ctx, on_stream_delta))
+    ctx.register_hook("on_stream_end", _bind_hook(ctx, on_stream_end))
+    ctx.register_hook("on_session_start", _bind_hook(ctx, on_session_start))
+    ctx.register_hook("on_session_end", _bind_hook(ctx, on_session_end))
+    ctx.register_hook("on_session_reset", _bind_hook(ctx, on_session_reset))
+    ctx.register_hook("on_session_finalize", _bind_hook(ctx, on_session_finalize))
+    ctx.register_hook("subagent_start", _bind_hook(ctx, on_subagent_start))
+    ctx.register_hook("subagent_stop", _bind_hook(ctx, on_subagent_stop))

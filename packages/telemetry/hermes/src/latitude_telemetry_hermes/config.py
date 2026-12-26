@@ -25,12 +25,14 @@ Required:
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import json
 import logging
 import os
 import ssl
 import threading
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 
 def _ssl_context() -> ssl.SSLContext:
@@ -121,53 +123,93 @@ _ENV_ALIASES: Dict[str, Tuple[str, ...]] = {
     "export_traceparent": ("LATITUDE_HERMES_EXPORT_TRACEPARENT",),
 }
 
-_CONFIG: Optional[Dict[str, Any]] = None
+_CONFIG_CACHE: Dict[str, Dict[str, Any]] = {}
 _CONFIG_LOCK = threading.Lock()
-_SETTINGS: Optional[Callable[[str], Any]] = None
-_PROFILE = ""
+_SETTINGS_BY_PROFILE: Dict[str, Optional[Callable[[str], Any]]] = {}
+_DEFAULT_SETTINGS: Optional[Callable[[str], Any]] = None
+_DEFAULT_PROFILE = ""
+_ACTIVE_CONTEXT: contextvars.ContextVar[Optional[Tuple[str, Optional[Callable[[str], Any]]]]] = contextvars.ContextVar(
+    "latitude_hermes_plugin_context", default=None
+)
+_ACTIVE_CONFIG: contextvars.ContextVar[Optional[Dict[str, Any]]] = contextvars.ContextVar(
+    "latitude_hermes_config", default=None
+)
 _WARNED: set = set()
+
+
+def _extract_settings(ctx: Any) -> Optional[Callable[[str], Any]]:
+    try:
+        return getattr(ctx, "get_config", None)
+    except Exception:
+        return None
+
+
+def _extract_profile(ctx: Any) -> str:
+    try:
+        return str(getattr(ctx, "profile_name", "") or "")
+    except Exception:
+        return ""
 
 
 def set_plugin_context(ctx: Any) -> None:
     """Capture the plugin facade at register() time, before any hook can fire."""
-    global _SETTINGS, _PROFILE
+    global _DEFAULT_SETTINGS, _DEFAULT_PROFILE
+    settings = _extract_settings(ctx)
+    profile = _extract_profile(ctx)
+    with _CONFIG_LOCK:
+        _DEFAULT_SETTINGS = settings
+        _DEFAULT_PROFILE = profile
+        if profile:
+            _SETTINGS_BY_PROFILE[profile] = settings
+        _CONFIG_CACHE.clear()
+
+
+@contextlib.contextmanager
+def _bind_plugin_context(ctx: Any) -> Iterator[None]:
+    """Bind a registered plugin ctx for the duration of a hook invocation."""
+    token = _ACTIVE_CONTEXT.set((_extract_profile(ctx), _extract_settings(ctx)))
     try:
-        _SETTINGS = getattr(ctx, "get_config", None)
-    except Exception:
-        _SETTINGS = None
+        yield
+    finally:
+        _ACTIVE_CONTEXT.reset(token)
+
+
+@contextlib.contextmanager
+def _bind_config(cfg: Dict[str, Any]) -> Iterator[None]:
+    """Bind a pre-resolved config dict (used by the background exporter)."""
+    token = _ACTIVE_CONFIG.set(cfg)
     try:
-        _PROFILE = getattr(ctx, "profile_name", "") or ""
-    except Exception:
-        _PROFILE = ""
-    reset_config()
+        yield
+    finally:
+        _ACTIVE_CONFIG.reset(token)
 
 
 def _env(name: str, default: str = "") -> str:
     return os.environ.get(name, default).strip()
 
 
-def _setting(key: str) -> Any:
+def _setting(key: str, settings: Optional[Callable[[str], Any]]) -> Any:
     """`plugins.entries.latitude.settings.<key>` from the profile's config.yaml."""
-    if _SETTINGS is None:
+    if settings is None:
         return None
     try:
-        return _SETTINGS(key)
+        return settings(key)
     except ValueError:  # a config path the facade refuses to expose
         return None
     except Exception:
         return None
 
 
-def _raw(key: str) -> Any:
+def _raw(key: str, settings: Optional[Callable[[str], Any]]) -> Any:
     for name in _ENV_ALIASES.get(key, ()):
         value = _env(name)
         if value:
             return value
-    return _setting(key)
+    return _setting(key, settings)
 
 
-def _flag(key: str, default: bool) -> bool:
-    value = _raw(key)
+def _flag(key: str, default: bool, settings: Optional[Callable[[str], Any]]) -> bool:
+    value = _raw(key, settings)
     if isinstance(value, bool):
         return value
     if value is None:
@@ -180,16 +222,16 @@ def _flag(key: str, default: bool) -> bool:
     return default
 
 
-def _text(key: str, default: str = "") -> str:
-    value = _raw(key)
+def _text(key: str, default: str, settings: Optional[Callable[[str], Any]]) -> str:
+    value = _raw(key, settings)
     if value is None:
         return default
     text = str(value).strip()
     return text or default
 
 
-def _number(key: str, default: int) -> int:
-    value = _raw(key)
+def _number(key: str, default: int, settings: Optional[Callable[[str], Any]]) -> int:
+    value = _raw(key, settings)
     if isinstance(value, bool):
         return default
     if isinstance(value, (int, float)):
@@ -203,8 +245,8 @@ def _number(key: str, default: int) -> int:
         return default
 
 
-def _string_list(key: str) -> List[str]:
-    value = _raw(key)
+def _string_list(key: str, settings: Optional[Callable[[str], Any]]) -> List[str]:
+    value = _raw(key, settings)
     if value is None:
         return []
     if isinstance(value, (list, tuple)):
@@ -222,8 +264,8 @@ def _string_list(key: str) -> List[str]:
     return [part.strip() for part in text.split(",") if part.strip()]
 
 
-def _string_map(key: str) -> Dict[str, Any]:
-    value = _raw(key)
+def _string_map(key: str, settings: Optional[Callable[[str], Any]]) -> Dict[str, Any]:
+    value = _raw(key, settings)
     if value is None:
         return {}
     if isinstance(value, dict):
@@ -246,55 +288,77 @@ def _string_map(key: str) -> Dict[str, Any]:
     return out
 
 
-def _load_config() -> Dict[str, Any]:
-    from .hermes import profile_name
+def _resolve_context() -> Tuple[str, Optional[Callable[[str], Any]]]:
+    from .hermes import current_profile_name
 
-    api_key = _text("api_key")
-    project = _text("project")
+    bound = _ACTIVE_CONTEXT.get()
+    if bound is not None:
+        profile, settings = bound
+        if not profile:
+            profile = current_profile_name() or _DEFAULT_PROFILE or "default"
+        return profile, settings
+
+    live_profile = current_profile_name()
+    with _CONFIG_LOCK:
+        if live_profile:
+            if live_profile in _SETTINGS_BY_PROFILE:
+                return live_profile, _SETTINGS_BY_PROFILE[live_profile]
+            fallback = _DEFAULT_SETTINGS if _DEFAULT_PROFILE in ("", live_profile) else None
+            return live_profile, fallback
+        return _DEFAULT_PROFILE or "default", _DEFAULT_SETTINGS
+
+
+def _load_config(profile: str, settings: Optional[Callable[[str], Any]]) -> Dict[str, Any]:
+    api_key = _text("api_key", "", settings)
+    project = _text("project", "", settings)
     return {
         "api_key": api_key,
         "project": project,
-        "base_url": _text("base_url", "https://ingest.latitude.so"),
-        "enabled": bool(_flag("enabled", True) and api_key and project),
-        "allow_content": not _flag("no_content", False),
-        "debug": _flag("debug", False),
-        "memory": _flag("memory", True),
-        "memory_content": _flag("memory_content", True),
-        "redact_secrets": _flag("redact_secrets", True),
-        "redact_attributes": _string_list("redact_attributes"),
-        "redact_mask": _text("redact_mask", DEFAULT_REDACT_MASK),
-        "stream_ttft": _flag("stream_ttft", True),
-        "tool_definitions": _flag("tool_definitions", True),
-        "max_content_chars": max(1_024, _number("max_content_chars", DEFAULT_MAX_CONTENT_CHARS)),
-        "aux_usage": _flag("aux_usage", True),
-        "tags": _string_list("tags"),
-        "metadata": _string_map("metadata"),
-        "agent_name": _text("agent.name"),
-        "agent_version": _text("agent.version"),
-        "service_name": _text("service_name", DEFAULT_SERVICE_NAME),
-        "inherit_context": _flag("inherit_context", True),
+        "base_url": _text("base_url", "https://ingest.latitude.so", settings),
+        "enabled": bool(_flag("enabled", True, settings) and api_key and project),
+        "allow_content": not _flag("no_content", False, settings),
+        "debug": _flag("debug", False, settings),
+        "memory": _flag("memory", True, settings),
+        "memory_content": _flag("memory_content", True, settings),
+        "redact_secrets": _flag("redact_secrets", True, settings),
+        "redact_attributes": _string_list("redact_attributes", settings),
+        "redact_mask": _text("redact_mask", DEFAULT_REDACT_MASK, settings),
+        "stream_ttft": _flag("stream_ttft", True, settings),
+        "tool_definitions": _flag("tool_definitions", True, settings),
+        "max_content_chars": max(1_024, _number("max_content_chars", DEFAULT_MAX_CONTENT_CHARS, settings)),
+        "aux_usage": _flag("aux_usage", True, settings),
+        "tags": _string_list("tags", settings),
+        "metadata": _string_map("metadata", settings),
+        "agent_name": _text("agent.name", "", settings),
+        "agent_version": _text("agent.version", "", settings),
+        "service_name": _text("service_name", DEFAULT_SERVICE_NAME, settings),
+        "inherit_context": _flag("inherit_context", True, settings),
         # Off by default: it mutates process-wide os.environ, and Hermes runs each
         # turn on its own worker thread, so two concurrent tool calls would hand one
         # another's span to their children. child_env() is the safe path.
-        "export_traceparent": _flag("export_traceparent", False),
-        "profile": _PROFILE or profile_name(),
+        "export_traceparent": _flag("export_traceparent", False, settings),
+        "profile": profile,
     }
 
 
 def _config() -> Dict[str, Any]:
-    global _CONFIG
-    if _CONFIG is None:
-        with _CONFIG_LOCK:
-            if _CONFIG is None:
-                _CONFIG = _load_config()
-    return _CONFIG
+    bound_cfg = _ACTIVE_CONFIG.get()
+    if bound_cfg is not None:
+        return bound_cfg
+    profile, settings = _resolve_context()
+    with _CONFIG_LOCK:
+        cached = _CONFIG_CACHE.get(profile)
+        if cached is not None:
+            return cached
+    loaded = _load_config(profile, settings)
+    with _CONFIG_LOCK:
+        return _CONFIG_CACHE.setdefault(profile, loaded)
 
 
 def reset_config() -> None:
     """Drop the cached config so a credential added after import takes effect."""
-    global _CONFIG
     with _CONFIG_LOCK:
-        _CONFIG = None
+        _CONFIG_CACHE.clear()
 
 
 def _debug(message: str) -> None:
