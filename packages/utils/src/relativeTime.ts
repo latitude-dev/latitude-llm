@@ -21,12 +21,16 @@ export function relativeTime(date: Date | string | null | undefined, locale: Int
 
   const rtf = new Intl.RelativeTimeFormat(locale, { numeric: "auto" })
 
-  if (absDiffMs < HOUR) {
-    return rtf.format(sign * Math.round(absDiffMs / MINUTE), "minute")
+  // Compare the rounded count, not the raw diff, so 59.5 minutes reads "1 hour ago"
+  // rather than "60 minutes ago" (and 23.5 hours moves on to "Yesterday").
+  const minutes = Math.round(absDiffMs / MINUTE)
+  if (minutes < 60) {
+    return rtf.format(sign * minutes, "minute")
   }
 
-  if (absDiffMs < DAY) {
-    return rtf.format(sign * Math.round(absDiffMs / HOUR), "hour")
+  const hours = Math.round(absDiffMs / HOUR)
+  if (hours < 24) {
+    return rtf.format(sign * hours, "hour")
   }
 
   const time = formatTime(d, locale)
