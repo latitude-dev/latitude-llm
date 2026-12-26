@@ -11,7 +11,7 @@ import random
 import threading
 import time
 from queue import Empty, Full, Queue
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 from urllib import error as _urlerr
 from urllib import request as _urlreq
 
@@ -20,6 +20,7 @@ from .config import (
     EXPORT_MAX_ATTEMPTS,
     EXPORT_MAX_PAYLOAD_BYTES,
     EXPORT_QUEUE_MAX,
+    _bind_config,
     _config,
     _debug,
 )
@@ -34,7 +35,7 @@ from .otlp import _build_payload, _encode_options, _encode_span
 # limit, 503 with Retry-After for admission exhaustion.
 _RETRY_STATUS = {408, 425, 429, 503}
 
-_QUEUE: Queue[List[_Span]] = Queue(maxsize=EXPORT_QUEUE_MAX)
+_QUEUE: Queue[Tuple[List[_Span], Dict[str, Any]]] = Queue(maxsize=EXPORT_QUEUE_MAX)
 _LOCK = threading.Lock()
 _IDLE = threading.Event()
 _IDLE.set()
@@ -42,11 +43,21 @@ _PENDING = 0
 _WORKER: Optional[threading.Thread] = None
 
 
+def _route_key(cfg: Dict[str, Any]) -> Tuple[str, str, str, str]:
+    return (
+        str(cfg.get("base_url") or ""),
+        str(cfg.get("api_key") or ""),
+        str(cfg.get("project") or ""),
+        str(cfg.get("service_name") or ""),
+    )
+
+
 def _ship(spans: Optional[Sequence[_Span]]) -> None:
     """Hand finished spans to the exporter. Never blocks, never raises."""
     if not spans:
         return
     batch = list(spans)
+    cfg = _config()
     _start_worker()
     with _LOCK:
         global _PENDING
@@ -54,11 +65,11 @@ def _ship(spans: Optional[Sequence[_Span]]) -> None:
         _IDLE.clear()
     while True:
         try:
-            _QUEUE.put_nowait(batch)
+            _QUEUE.put_nowait((batch, cfg))
             return
         except Full:
             try:
-                dropped = _QUEUE.get_nowait()
+                dropped, _ = _QUEUE.get_nowait()
             except Empty:
                 continue
             _debug(f"export queue full: dropped {len(dropped)} span(s)")
@@ -85,29 +96,45 @@ def _complete(batches: int) -> None:
 
 
 def _run() -> None:
+    pending: Optional[Tuple[List[_Span], Dict[str, Any]]] = None
     while True:
-        try:
-            batch = _QUEUE.get()
-        except Exception:  # pragma: no cover - queue never raises in practice
-            return
+        if pending is not None:
+            batch, cfg = pending
+            pending = None
+        else:
+            try:
+                batch, cfg = _QUEUE.get()
+            except Exception:  # pragma: no cover - queue never raises in practice
+                return
         batches = 1
         try:
-            options = _encode_options()
-            encoded = [_encode_span(span, options) for span in batch]
-            size = sum(len(json.dumps(span)) for span in encoded)
-            # Coalesce whatever else is already queued, so a turn that closed
-            # many spans at once becomes few requests rather than many.
-            while size < EXPORT_MAX_PAYLOAD_BYTES:
-                try:
-                    extra = _QUEUE.get_nowait()
-                except Empty:
-                    break
-                batches += 1
-                for span in extra:
-                    span_json = _encode_span(span, options)
-                    encoded.append(span_json)
-                    size += len(json.dumps(span_json))
-            _post_traces(_build_payload(encoded, options.service_name))
+            with _bind_config(cfg):
+                options = _encode_options()
+                route = _route_key(cfg)
+                encoded = [_encode_span(span, options) for span in batch]
+                size = sum(len(json.dumps(span)) for span in encoded)
+                # Coalesce whatever else is already queued for the same profile
+                # routing, so a turn that closed many spans at once becomes few
+                # requests rather than many.
+                while size < EXPORT_MAX_PAYLOAD_BYTES:
+                    try:
+                        extra_batch, extra_cfg = _QUEUE.get_nowait()
+                    except Empty:
+                        break
+                    if _route_key(extra_cfg) != route:
+                        pending = (extra_batch, extra_cfg)
+                        break
+                    batches += 1
+                    if extra_cfg is cfg:
+                        extra_options = options
+                    else:
+                        with _bind_config(extra_cfg):
+                            extra_options = _encode_options()
+                    for span in extra_batch:
+                        span_json = _encode_span(span, extra_options)
+                        encoded.append(span_json)
+                        size += len(json.dumps(span_json))
+                _post_traces(_build_payload(encoded, options.service_name))
         except Exception as exc:  # fail-open
             _debug(f"export failed: {exc}")
         finally:

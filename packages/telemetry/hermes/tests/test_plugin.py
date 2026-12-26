@@ -281,3 +281,186 @@ def test_service_name_override_reaches_the_resource(monkeypatch):
     reset_config()
     rs = _build_otlp(_spans())["resourceSpans"][0]
     assert attr_map(rs["resource"]["attributes"])["service.name"] == "alescript"
+
+
+# --- multi-profile gateway isolation ---------------------------------------
+
+
+def _wire_profile(profile: str, settings: Dict[str, Any]) -> Dict[str, Any]:
+    registered: Dict[str, Any] = {}
+
+    class ProfileCtx:
+        profile_name = profile
+
+        def get_config(self, key: str, default: Any = None) -> Any:
+            node: Any = settings
+            for segment in key.split("."):
+                if not isinstance(node, dict) or segment not in node:
+                    return default
+                node = node[segment]
+            return node
+
+        def register_hook(self, name: str, fn: Any) -> None:
+            registered[name] = fn
+
+    register(ProfileCtx())
+    return registered
+
+
+def test_multi_profile_register_keeps_each_profiles_identity_and_settings(monkeypatch):
+    """In a multi-profile gateway, register() runs once per profile in the same
+    process. Each profile's hooks must keep its own profile name, memory store
+    and config.yaml settings rather than inheriting the last registered one."""
+    import latitude_telemetry_hermes.memory as memory
+
+    hooks_a = _wire_profile("alpha", {"tags": ["team-a"], "service_name": "svc-a"})
+    hooks_b = _wire_profile("beta", {"tags": ["team-b"], "service_name": "svc-b"})
+    _wire_profile("gamma", {"tags": ["team-c"], "service_name": "svc-c"})
+
+    fresh = _Builder()
+    monkeypatch.setattr(hooks, "_BUILDER", fresh)
+    shipped: List[List[_Span]] = []
+    monkeypatch.setattr(hooks, "_ship", lambda spans: shipped.append(list(spans)) if spans else None)
+    monkeypatch.setattr(hooks, "_flush", lambda *a, **k: None)
+
+    for profile_hooks, sid in ((hooks_a, "sess-a"), (hooks_b, "sess-b")):
+        profile_hooks["pre_api_request"](
+            session_id=sid,
+            turn_id=f"turn-{sid}",
+            request_messages=[{"role": "user", "content": "hi"}],
+            provider="openai",
+            model="gpt-4",
+            api_call_count=1,
+        )
+        profile_hooks["on_session_end"](session_id=sid)
+
+    roots = [next(s for s in batch if s.name == "interaction") for batch in shipped]
+    assert len(roots) == 2
+
+    a_attrs = roots[0].attrs
+    b_attrs = roots[1].attrs
+    assert a_attrs["latitude.metadata"]["hermes.profile"] == "alpha"
+    assert a_attrs["gen_ai.agent.name"] == "alpha"
+    assert "alpha" in a_attrs["latitude.tags"]
+    assert "team-a" in a_attrs["latitude.tags"]
+
+    assert b_attrs["latitude.metadata"]["hermes.profile"] == "beta"
+    assert b_attrs["gen_ai.agent.name"] == "beta"
+    assert "beta" in b_attrs["latitude.tags"]
+    assert "team-b" in b_attrs["latitude.tags"]
+
+    # Memory store_id follows the active profile when called via current_profile_name().
+    import latitude_telemetry_hermes.hermes as hermes_bridge
+
+    monkeypatch.setattr(hermes_bridge, "current_profile_name", lambda: "alpha")
+    assert memory.store_id() == "hermes/alpha"
+    monkeypatch.setattr(hermes_bridge, "current_profile_name", lambda: "beta")
+    assert memory.store_id() == "hermes/beta"
+
+
+def test_multi_profile_export_preserves_per_profile_routing(monkeypatch):
+    """The background exporter thread must encode and route each profile's
+    spans using the config active when _ship() was called."""
+    import latitude_telemetry_hermes.transport as transport
+
+    monkeypatch.delenv("LATITUDE_PROJECT", raising=False)
+    hooks_a = _wire_profile("alpha", {"project": "proj-a", "service_name": "svc-a"})
+    hooks_b = _wire_profile("beta", {"project": "proj-b", "service_name": "svc-b"})
+
+    fresh = _Builder()
+    monkeypatch.setattr(hooks, "_BUILDER", fresh)
+
+    sent: List[tuple[str, str]] = []
+
+    def fake_attempt(url, data, cfg, attempt):
+        payload = __import__("json").loads(data.decode("utf-8"))
+        svc = attr_map(payload["resourceSpans"][0]["resource"]["attributes"])["service.name"]
+        sent.append((cfg["project"], svc))
+        return None
+
+    monkeypatch.setattr(transport, "_attempt_post", fake_attempt)
+
+    for profile_hooks, sid in ((hooks_a, "sess-a"), (hooks_b, "sess-b")):
+        profile_hooks["pre_api_request"](
+            session_id=sid,
+            turn_id=f"turn-{sid}",
+            request_messages=[{"role": "user", "content": "hi"}],
+            provider="openai",
+            model="gpt-4",
+            api_call_count=1,
+        )
+        profile_hooks["on_session_end"](session_id=sid)
+
+    transport._flush(3.0)
+    assert sent == [("proj-a", "svc-a"), ("proj-b", "svc-b")]
+
+
+def test_multi_profile_coalesced_batches_keep_per_profile_encode_options(monkeypatch):
+    """When two profiles share the same route key and their queued batches are
+    coalesced into one HTTP request, each batch must still be encoded with its
+    own config options (e.g. no_content / redaction)."""
+    import json
+    import threading
+
+    import latitude_telemetry_hermes.config as config
+    import latitude_telemetry_hermes.transport as transport
+
+    entered = threading.Event()
+    gate = threading.Event()
+    payloads: List[Dict[str, Any]] = []
+
+    def fake_attempt(url, data, cfg, attempt):
+        payload = json.loads(data.decode("utf-8"))
+        if not entered.is_set():
+            entered.set()
+            gate.wait(3.0)
+        else:
+            payloads.append(payload)
+        return None
+
+    monkeypatch.setattr(transport, "_attempt_post", fake_attempt)
+
+    base_cfg = dict(config._config())
+    cfg_allow = {**base_cfg, "allow_content": True}
+    cfg_block = {**base_cfg, "allow_content": False}
+
+    blocker = _Span(trace_id="t0", span_id="s0", parent_span_id="", name="blocker", start_ms=1, end_ms=2)
+    span_a = _Span(
+        trace_id="ta",
+        span_id="sa",
+        parent_span_id="",
+        name="profile-a",
+        start_ms=10,
+        end_ms=20,
+        attrs={"gen_ai.prompt:gated": "secret-a"},
+    )
+    span_b = _Span(
+        trace_id="tb",
+        span_id="sb",
+        parent_span_id="",
+        name="profile-b",
+        start_ms=30,
+        end_ms=40,
+        attrs={"gen_ai.prompt:gated": "secret-b"},
+    )
+
+    with config._bind_config(cfg_allow):
+        transport._ship([blocker])
+    assert entered.wait(3.0)
+
+    try:
+        with config._bind_config(cfg_allow):
+            transport._ship([span_a])
+        with config._bind_config(cfg_block):
+            transport._ship([span_b])
+    finally:
+        gate.set()
+
+    transport._flush(3.0)
+    assert len(payloads) == 1
+    spans = payloads[0]["resourceSpans"][0]["scopeSpans"][0]["spans"]
+    by_name = {s["name"]: attr_map(s["attributes"]) for s in spans}
+    assert by_name["profile-a"]["gen_ai.prompt"] == "secret-a"
+    assert by_name["profile-a"]["latitude.captured.content"] is True
+    assert "gen_ai.prompt" not in by_name["profile-b"]
+    assert by_name["profile-b"]["latitude.captured.content"] is False

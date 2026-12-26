@@ -44,16 +44,28 @@ def _resolve_version() -> Optional[str]:
         return None
 
 
-def profile_name() -> str:
-    try:
-        from hermes_cli.profiles import get_active_profile_name
+def current_profile_name() -> Optional[str]:
+    """The profile active for the current turn, or None outside Hermes.
 
-        name = get_active_profile_name()
-        if isinstance(name, str) and name:
-            return name
+    Prefers `current_profile_name()` (which follows the per-turn HERMES_HOME
+    override in a multi-profile gateway) over `get_active_profile_name()`.
+    """
+    try:
+        import hermes_cli.profiles as profiles
+
+        for fn_name in ("current_profile_name", "get_active_profile_name"):
+            fn = getattr(profiles, fn_name, None)
+            if callable(fn):
+                name = fn()
+                if isinstance(name, str) and name:
+                    return name
     except Exception:  # profiles are optional; the default profile is the right answer
         pass
-    return "default"
+    return None
+
+
+def profile_name() -> str:
+    return current_profile_name() or "default"
 
 
 def hermes_home() -> Path:
