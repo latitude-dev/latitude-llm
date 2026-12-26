@@ -10,6 +10,13 @@ describe("extractLeadingEmoji", () => {
     expect(extractLeadingEmoji("❤️ Loved")).toEqual(["❤️", "Loved"])
   })
 
+  it("keeps a multi-code-point emoji together", () => {
+    expect(extractLeadingEmoji("👍🏽 Feedback")).toEqual(["👍🏽", "Feedback"])
+    expect(extractLeadingEmoji("👩‍💻 Engineering")).toEqual(["👩‍💻", "Engineering"])
+    expect(extractLeadingEmoji("🇺🇸 US team")).toEqual(["🇺🇸", "US team"])
+    expect(extractLeadingEmoji("1️⃣ First")).toEqual(["1️⃣", "First"])
+  })
+
   it("returns the text untouched when there is no leading emoji", () => {
     expect(extractLeadingEmoji("Hello world")).toEqual([null, "Hello world"])
   })
