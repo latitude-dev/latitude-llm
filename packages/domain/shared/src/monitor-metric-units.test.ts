@@ -41,4 +41,14 @@ describe("monitor-metric-units", () => {
     expect(formatMetricValue(5000, { kind: "sum", field: "tokens" })).toBe("5000 tokens")
     expect(formatMetricValue(100, { kind: "count" })).toBe("100")
   })
+
+  it("keeps a non-zero value below the display precision from reading as zero", () => {
+    expect(formatMetricValue(300_000, { kind: "avg", field: "cost" })).toBe("$0.003")
+    expect(formatMetricValue(450_000, { kind: "avg", field: "cost" })).toBe("$0.0045")
+    expect(formatMetricValue(4_000_000, { kind: "median", field: "duration" })).toBe("0.004s")
+    expect(formatMetricValue(0.00004, { kind: "errorRate" })).toBe("0.004%")
+    expect(formatMetricValue(0.4, { kind: "avg", field: "tokens" })).toBe("0.4 tokens")
+    expect(formatMetricValue(0, { kind: "sum", field: "cost" })).toBe("$0")
+    expect(formatMetricValue(1_234_567, { kind: "sum", field: "cost" })).toBe("$0.01")
+  })
 })
