@@ -180,6 +180,9 @@ export const farthestPointSample = (vectors: readonly (readonly number[])[], bud
       minDistanceToSelected[i] = 1 - cosineSimilarity(v, seedVec)
     }
   }
+  // A picked index must never win again: with identical embeddings every remaining distance is 0,
+  // the same as (or, after rounding, below) a picked vector's distance to itself.
+  minDistanceToSelected[seed] = Number.NEGATIVE_INFINITY
 
   while (selected.length < budget) {
     let next = -1
@@ -193,6 +196,7 @@ export const farthestPointSample = (vectors: readonly (readonly number[])[], bud
     }
     if (next < 0) break
     selected.push(next)
+    minDistanceToSelected[next] = Number.NEGATIVE_INFINITY
     const nextVec = vectors[next]
     if (!nextVec) continue
     for (let i = 0; i < n; i++) {
