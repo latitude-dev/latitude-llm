@@ -55,8 +55,14 @@ export const metricValueFromStored = (storedValue: number, metric: MonitorMetric
   }
 }
 
-const trimNumber = (value: number, maxFractionDigits: number): string =>
-  Number(value.toFixed(maxFractionDigits)).toString()
+const trimNumber = (value: number, maxFractionDigits: number): string => {
+  const rounded = Number(value.toFixed(maxFractionDigits))
+  if (rounded !== 0 || value === 0 || !Number.isFinite(value)) return rounded.toString()
+  // A non-zero value smaller than the unit's precision (a $0.003 average cost, a 4 ms latency) would
+  // read as "0": keep its first two significant digits instead.
+  const digits = Math.min(100, 1 - Math.floor(Math.log10(Math.abs(value))))
+  return value.toFixed(digits).replace(/0+$/, "")
+}
 
 /** Format a stored threshold value with its unit ("5%", "0.5s", "$10", "100", "5000 tokens"). */
 export const formatMetricValue = (storedValue: number, metric: MonitorMetric): string => {
