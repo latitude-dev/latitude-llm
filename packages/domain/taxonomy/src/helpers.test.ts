@@ -184,6 +184,18 @@ describe("farthestPointSample", () => {
     expect(new Set(sample).size).toBe(3)
   })
 
+  it("never picks the same index twice when members share an embedding", () => {
+    const same = normalize([0.3, 0.7, 0.1])
+    const vectors = [same, same, same, same, normalize([0.9, 0.1, 0.2])]
+    const sample = farthestPointSample(vectors, 4)
+    expect(sample).toHaveLength(4)
+    expect(new Set(sample).size).toBe(4)
+    expect(sample).toContain(4)
+
+    const pair = farthestPointSample([normalize([1, 0]), normalize([1, 0]), normalize([1, 0]), normalize([0, 1])], 3)
+    expect(new Set(pair).size).toBe(3)
+  })
+
   it("returns an empty array for empty input or zero budget", () => {
     expect(farthestPointSample([], 3)).toEqual([])
     expect(farthestPointSample([normalize([1, 0])], 0)).toEqual([])
